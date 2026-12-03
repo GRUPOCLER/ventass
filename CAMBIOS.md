@@ -29,3 +29,6 @@ GET /api/reportes/categorias: division, grupo y marca en dos periodos; total igu
 
 ## Ya no asignados
 GET /api/reportes/ya-no-asignados: clientes historicos del vendedor con otro vendedor actual (res.partner.user_id); montos de todos los vendedores.
+
+## Auditoria
+Ver AUDITORIA.md. Variables nuevas: ANOMALIA_MONTO_MIN (default 20000), CODIGOS_ANTICIPO (default anticipo), CORS_ESTRICTO.
