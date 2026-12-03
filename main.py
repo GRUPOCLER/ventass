@@ -1,14 +1,47 @@
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from routers import odoo
+import os
+from contextlib import asynccontextmanager
+from sqlalchemy import select
+from database import Base, engine, AsyncSessionLocal
+from models import Usuario
+from auth import hashear
+from routers import odoo, auth as r_auth, catalogo, metas, reglas
 
-app = FastAPI(title="CLER Ventas", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app):
+    async with engine.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    await _admins_de_entorno()
+    yield
+
+
+async def _admins_de_entorno():
+    """Recuperacion de acceso: los usuarios en ADMIN_USUARIOS existen y son administradores.
+    Si no existen se crean con la clave de ADMIN_PASSWORD_INICIAL (solo si esa variable esta definida)."""
+    lista = [x.strip().lower() for x in os.getenv("ADMIN_USUARIOS", "").split(",") if x.strip()]
+    clave = os.getenv("ADMIN_PASSWORD_INICIAL", "")
+    async with AsyncSessionLocal() as db:
+        for nombre in lista:
+            u = (await db.execute(select(Usuario).where(Usuario.usuario == nombre))).scalar_one_or_none()
+            if u:
+                u.rol, u.activo = "admin", True
+            elif len(clave) >= 8:
+                db.add(Usuario(usuario=nombre, nombre=nombre, rol="admin", password_hash=hashear(clave), activo=True))
+        await db.commit()
+
+
+app = FastAPI(title="CLER Ventas", version="0.1.0", lifespan=lifespan)
 
 origenes = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origenes, allow_methods=["*"], allow_headers=["*"])
 
 app.include_router(odoo.router, prefix="/api/odoo", tags=["odoo"])
+app.include_router(r_auth.router, prefix="/api/auth", tags=["auth"])
+app.include_router(catalogo.router, prefix="/api/catalogo", tags=["catalogo"])
+app.include_router(metas.router, prefix="/api/metas", tags=["metas"])
+app.include_router(reglas.router, prefix="/api/reglas", tags=["reglas"])
 
 
 @app.get("/")
