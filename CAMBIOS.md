@@ -7,3 +7,10 @@
 - Catalogo de categorias por codigo: carga Excel/CSV, rechaza codigos con categorias en conflicto, conserva el codigo original y cruza sin importar mayusculas. "Ningun fabricante" se guarda como "Sin marca".
 - Metas por vendedor y mes: plantilla de Excel descargable y carga que actualiza sin duplicar; si una fila trae error no se carga nada.
 - Reglas de exclusion por vendedor ("*" = todos): cliente, codigo, marca, division, grupo o etiqueta; efecto "todo" o solo "piezas" (flete). Todo cambio queda en bitacora.
+
+## Reportes (backend)
+- GET /api/reportes/cumplimiento?periodo=AAAA-MM: venta vs meta por vendedor, con y sin conceptos "solo piezas" (flete), faltante y resumen de lo excluido.
+- GET /api/reportes/clientes-zona?periodo_a=&periodo_b=: clientes por zona (etiqueta del cliente) comparando dos periodos; marca Nuevo / Sin compra.
+- Fuente: facturas de cliente publicadas por fecha de factura, subtotal sin IVA. Notas de credito apagadas por defecto (`notas_credito=true` las resta).
+- Vendedor solo ve lo suyo; jefe y admin ven todos. Variables opcionales: `ZONAS_ETIQUETAS` (etiquetas que cuentan como zona) y `ODOO_COMPANY_ID`.
+- Nombres de campos de Odoo v19 sin validar contra la base real: probar con GET /api/odoo/estado y un reporte de un mes conocido.

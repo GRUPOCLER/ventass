@@ -7,7 +7,7 @@ from sqlalchemy import select
 from database import Base, engine, AsyncSessionLocal
 from models import Usuario
 from auth import hashear
-from routers import odoo, auth as r_auth, catalogo, metas, reglas
+from routers import odoo, auth as r_auth, catalogo, metas, reglas, reportes
 
 @asynccontextmanager
 async def lifespan(app):
@@ -42,6 +42,7 @@ app.include_router(r_auth.router, prefix="/api/auth", tags=["auth"])
 app.include_router(catalogo.router, prefix="/api/catalogo", tags=["catalogo"])
 app.include_router(metas.router, prefix="/api/metas", tags=["metas"])
 app.include_router(reglas.router, prefix="/api/reglas", tags=["reglas"])
+app.include_router(reportes.router, prefix="/api/reportes", tags=["reportes"])
 
 
 @app.get("/")

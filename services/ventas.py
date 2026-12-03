@@ -1,0 +1,127 @@
+"""Calculo de ventas por vendedor a partir de FACTURAS de Odoo (fecha de factura, subtotal sin IVA).
+Reglas de negocio:
+- Solo facturas de cliente publicadas (state=posted). Las notas de credito se restan solo si incluir_notas_credito=True.
+- Monto = price_subtotal de cada linea de producto. Piezas = cantidad.
+- Las reglas de exclusion (por vendedor o '*') quitan lineas: efecto 'todo' (monto y piezas) o 'piezas' (cuentan monto, no piezas; p. ej. flete).
+Nombres de campos de Odoo v19 a confirmar contra la base real: account.move(move_type, state, invoice_date, invoice_user_id, partner_id),
+account.move.line(move_id, product_id, quantity, price_subtotal, display_type), product.product(default_code), res.partner(category_id)."""
+import calendar
+import os
+from collections import defaultdict
+from services import odoo
+
+SIN_ZONA = "SIN ETIQUETA"
+
+
+def rango(periodo: str):
+    a, m = int(periodo[:4]), int(periodo[5:7])
+    return f"{a:04d}-{m:02d}-01", f"{a:04d}-{m:02d}-{calendar.monthrange(a, m)[1]:02d}"
+
+
+def _n(s) -> str:
+    return " ".join(str(s or "").split()).upper()
+
+
+def _aplica(regla: dict, vendedor: str) -> bool:
+    return regla["activa"] and regla["vendedor"] in ("*", vendedor)
+
+
+def clasificar(linea: dict, catalogo: dict, reglas: list):
+    """Devuelve (None | 'todo' | 'piezas', motivo). Gana 'todo' sobre 'piezas'."""
+    cat = catalogo.get(_n(linea["codigo"]), {})
+    res, motivo = None, ""
+    for r in reglas:
+        if not _aplica(r, linea["vendedor"]):
+            continue
+        v = _n(r["valor"])
+        t = r["tipo"]
+        hit = ((t == "cliente" and v in _n(linea["cliente"])) or (t == "codigo" and v == _n(linea["codigo"])) or
+               (t == "marca" and v == _n(cat.get("marca"))) or (t == "division" and v == _n(cat.get("division"))) or
+               (t == "grupo" and v == _n(cat.get("grupo"))) or (t == "etiqueta" and v in {_n(e) for e in linea.get("etiquetas", [])}))
+        if hit:
+            if r["efecto"] == "todo":
+                return "todo", f"{t}={r['valor']}"
+            res, motivo = "piezas", f"{t}={r['valor']}"
+    return res, motivo
+
+
+def calcular(lineas: list, catalogo: dict, reglas: list) -> dict:
+    """Agrega por vendedor y cliente. Devuelve totales, detalle por cliente/division y un resumen de lo excluido."""
+    por_v = defaultdict(lambda: {"monto": 0.0, "piezas": 0.0, "monto_marcado": 0.0, "clientes": {}, "divisiones": {}})
+    excl = defaultdict(lambda: {"lineas": 0, "monto": 0.0})
+    sin_cat = set()
+    for l in lineas:
+        signo = -1 if l.get("nota_credito") else 1
+        monto, pzs = signo * l["subtotal"], signo * l["cantidad"]
+        ef, motivo = clasificar(l, catalogo, reglas)
+        if ef == "todo":
+            e = excl[motivo]; e["lineas"] += 1; e["monto"] += monto
+            continue
+        cat = catalogo.get(_n(l["codigo"]))
+        if not cat:
+            sin_cat.add(l["codigo"])
+        v = por_v[l["vendedor"]]
+        v["monto"] += monto
+        if ef == "piezas":
+            v["monto_marcado"] += monto
+        else:
+            v["piezas"] += pzs
+        c = v["clientes"].setdefault(l["cliente_id"], {"cliente": l["cliente"], "etiquetas": l.get("etiquetas", []), "monto": 0.0, "piezas": 0.0})
+        c["monto"] += monto
+        if ef != "piezas":
+            c["piezas"] += pzs
+        d = v["divisiones"].setdefault((cat or {}).get("division", "SIN CATEGORIA"), {"monto": 0.0, "piezas": 0.0})
+        d["monto"] += monto
+        if ef != "piezas":
+            d["piezas"] += pzs
+    return {"vendedores": dict(por_v), "excluido": {k: v for k, v in excl.items()}, "codigos_sin_categoria": sorted(sin_cat)[:50]}
+
+
+def zona_de(etiquetas: list) -> str:
+    zonas = [z.strip().upper() for z in os.getenv("ZONAS_ETIQUETAS", "").split(",") if z.strip()]
+    for e in etiquetas:
+        if (not zonas) or e.upper() in zonas:
+            return e.upper()
+    return SIN_ZONA
+
+
+async def lineas_facturas(periodo: str, vendedor: str = None, incluir_notas_credito: bool = False) -> list:
+    d, h = rango(periodo)
+    tipos = ["out_invoice"] + (["out_refund"] if incluir_notas_credito else [])
+    dom = [["move_type", "in", tipos], ["state", "=", "posted"], ["invoice_date", ">=", d], ["invoice_date", "<=", h]]
+    cia = os.getenv("ODOO_COMPANY_ID")
+    if cia:
+        dom.append(["company_id", "=", int(cia)])
+    if vendedor:
+        dom.append(["invoice_user_id.name", "=", vendedor])
+    moves = await odoo.search_read("account.move", dom, ["id", "invoice_user_id", "partner_id", "move_type"])
+    if not moves:
+        return []
+    mv = {m["id"]: m for m in moves}
+    lineas_raw = []
+    ids = list(mv)
+    for i in range(0, len(ids), 400):
+        lineas_raw += await odoo.search_read("account.move.line", [["move_id", "in", ids[i:i + 400]], ["display_type", "=", "product"], ["product_id", "!=", False]],
+                                             ["move_id", "product_id", "quantity", "price_subtotal"])
+    prod_ids = sorted({l["product_id"][0] for l in lineas_raw})
+    cod = {}
+    for i in range(0, len(prod_ids), 400):
+        for p in await odoo.rpc("product.product", "read", [prod_ids[i:i + 400], ["default_code"]], {"context": {"active_test": False}}):
+            cod[p["id"]] = p.get("default_code") or ""
+    cli_ids = sorted({m["partner_id"][0] for m in moves if m.get("partner_id")})
+    tags, tag_nombre = {}, {}
+    for i in range(0, len(cli_ids), 400):
+        for p in await odoo.rpc("res.partner", "read", [cli_ids[i:i + 400], ["category_id"]], {"context": {"active_test": False}}):
+            tags[p["id"]] = p.get("category_id") or []
+    todos = sorted({t for v in tags.values() for t in v})
+    for i in range(0, len(todos), 400):
+        for t in await odoo.rpc("res.partner.category", "read", [todos[i:i + 400], ["name"]]):
+            tag_nombre[t["id"]] = t["name"]
+    out = []
+    for l in lineas_raw:
+        m = mv[l["move_id"][0]]
+        pid, pnom = (m["partner_id"] or [0, ""])[0], (m["partner_id"] or [0, ""])[1]
+        out.append({"vendedor": (m["invoice_user_id"] or [0, "SIN VENDEDOR"])[1], "cliente_id": pid, "cliente": pnom,
+                    "codigo": cod.get(l["product_id"][0], ""), "cantidad": l["quantity"], "subtotal": l["price_subtotal"],
+                    "nota_credito": m["move_type"] == "out_refund", "etiquetas": [tag_nombre[t] for t in tags.get(pid, []) if t in tag_nombre]})
+    return out

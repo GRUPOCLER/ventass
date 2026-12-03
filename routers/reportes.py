@@ -1,0 +1,79 @@
+import re
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from database import get_db
+from models import CatProducto, Meta, ReglaExclusion, Usuario
+from auth import usuario_actual
+from services import ventas, odoo
+
+router = APIRouter()
+RE_PER = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+async def _contexto(db, periodo, vendedor, u, notas):
+    if not RE_PER.match(periodo or ""):
+        raise HTTPException(400, "El periodo debe ser AAAA-MM.")
+    if u.rol == "vendedor":
+        if not u.vendedor_odoo:
+            raise HTTPException(403, "Tu usuario no tiene vendedor de Odoo asignado.")
+        vendedor = u.vendedor_odoo
+    cat = {c.codigo_n: {"marca": c.marca, "division": c.division, "grupo": c.grupo}
+           for c in (await db.execute(select(CatProducto))).scalars()}
+    reglas = [{"vendedor": r.vendedor, "tipo": r.tipo, "valor": r.valor, "efecto": r.efecto, "activa": bool(r.activa), "nota": r.nota}
+              for r in (await db.execute(select(ReglaExclusion).where(ReglaExclusion.activa.is_(True)))).scalars()]
+    try:
+        lineas = await ventas.lineas_facturas(periodo, vendedor, notas)
+    except PermissionError as e:
+        raise HTTPException(500, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"No se pudo leer Odoo: {e}")
+    return vendedor, cat, reglas, lineas
+
+
+@router.get("/cumplimiento")
+async def cumplimiento(periodo: str, vendedor: str = None, notas_credito: bool = False,
+                       db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
+    vendedor, cat, reglas, lineas = await _contexto(db, periodo, vendedor, u, notas_credito)
+    res = ventas.calcular(lineas, cat, reglas)
+    metas = {m.vendedor: float(m.monto) for m in (await db.execute(select(Meta).where(Meta.periodo == periodo))).scalars()}
+    filas = []
+    for nombre in sorted(set(res["vendedores"]) | ({vendedor} if vendedor else set(metas) if u.rol != "vendedor" else set())):
+        v = res["vendedores"].get(nombre, {"monto": 0.0, "piezas": 0.0, "monto_marcado": 0.0})
+        meta = metas.get(nombre)
+        filas.append({"vendedor": nombre, "meta": meta, "venta": round(v["monto"], 2), "piezas": round(v["piezas"], 2),
+                      "cumplimiento": round(v["monto"] / meta, 4) if meta else None,
+                      "monto_marcado": round(v["monto_marcado"], 2),
+                      "cumplimiento_sin_marcado": round((v["monto"] - v["monto_marcado"]) / meta, 4) if meta else None,
+                      "faltante": round(max(meta - v["monto"], 0), 2) if meta else None})
+    return {"periodo": periodo, "criterio": "fecha de factura, subtotal sin IVA, facturas publicadas" + (", con notas de crédito" if notas_credito else ", sin notas de crédito"),
+            "filas": filas, "excluido": res["excluido"], "codigos_sin_categoria": res["codigos_sin_categoria"]}
+
+
+@router.get("/clientes-zona")
+async def clientes_zona(periodo_a: str, periodo_b: str, vendedor: str = None, notas_credito: bool = False,
+                        db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
+    out, cat_res = {}, {}
+    for clave, per in (("a", periodo_a), ("b", periodo_b)):
+        vendedor_f, cat, reglas, lineas = await _contexto(db, per, vendedor, u, notas_credito)
+        cat_res[clave] = ventas.calcular(lineas, cat, reglas)
+    filas = {}
+    for clave in ("a", "b"):
+        for v in cat_res[clave]["vendedores"].values():
+            for cid, c in v["clientes"].items():
+                f = filas.setdefault(cid, {"cliente": c["cliente"], "zona": ventas.zona_de(c["etiquetas"]),
+                                           "piezas_a": 0.0, "piezas_b": 0.0, "monto_a": 0.0, "monto_b": 0.0})
+                f["piezas_" + clave] += c["piezas"]; f["monto_" + clave] += c["monto"]
+    lista = []
+    for f in filas.values():
+        f["estado"] = "Nuevo" if f["monto_a"] == 0 and f["monto_b"] > 0 else "Sin compra" if f["monto_b"] == 0 and f["monto_a"] > 0 else "Compra en ambos"
+        f["dif_monto"] = round(f["monto_b"] - f["monto_a"], 2)
+        f["var_monto"] = round(f["monto_b"] / f["monto_a"] - 1, 4) if f["monto_a"] else None
+        for k in ("piezas_a", "piezas_b", "monto_a", "monto_b"):
+            f[k] = round(f[k], 2)
+        lista.append(f)
+    lista.sort(key=lambda f: (f["zona"], -f["monto_b"]))
+    resumen = {"clientes_a": sum(1 for f in lista if f["monto_a"] > 0), "clientes_b": sum(1 for f in lista if f["monto_b"] > 0),
+               "nuevos": sum(1 for f in lista if f["estado"] == "Nuevo"), "sin_compra": sum(1 for f in lista if f["estado"] == "Sin compra")}
+    return {"periodo_a": periodo_a, "periodo_b": periodo_b, "resumen": resumen, "filas": lista,
+            "excluido_b": cat_res["b"]["excluido"]}
