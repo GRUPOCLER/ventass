@@ -1,6 +1,7 @@
 """Calculo de ventas por vendedor a partir de FACTURAS de Odoo (fecha de factura, subtotal sin IVA).
 Reglas de negocio:
-- Solo facturas de cliente publicadas (state=posted). Las notas de credito se restan solo si incluir_notas_credito=True.
+- Solo facturas de cliente publicadas (state=posted: ni borrador ni cancelado) y, por defecto, tambien se restan las notas de credito de cliente (out_refund).
+- Se excluye el producto con codigo 'anticipo' (variable CODIGOS_ANTICIPO, separada por comas).
 - Monto = price_subtotal de cada linea de producto. Piezas = cantidad.
 - Las reglas de exclusion (por vendedor o '*') quitan lineas: efecto 'todo' (monto y piezas) o 'piezas' (cuentan monto, no piezas; p. ej. flete).
 Nombres de campos de Odoo v19 a confirmar contra la base real: account.move(move_type, state, invoice_date, invoice_user_id, partner_id),
@@ -85,7 +86,7 @@ def zona_de(etiquetas: list) -> str:
     return SIN_ZONA
 
 
-async def lineas_facturas(periodo: str, vendedor: str = None, incluir_notas_credito: bool = False) -> list:
+async def lineas_facturas(periodo: str, vendedor: str = None, incluir_notas_credito: bool = True) -> list:
     d, h = rango(periodo)
     tipos = ["out_invoice"] + (["out_refund"] if incluir_notas_credito else [])
     dom = [["move_type", "in", tipos], ["state", "=", "posted"], ["invoice_date", ">=", d], ["invoice_date", "<=", h]]
@@ -118,7 +119,10 @@ async def lineas_facturas(periodo: str, vendedor: str = None, incluir_notas_cred
         for t in await odoo.rpc("res.partner.category", "read", [todos[i:i + 400], ["name"]]):
             tag_nombre[t["id"]] = t["name"]
     out = []
+    anticipos = {c.strip().lower() for c in os.getenv("CODIGOS_ANTICIPO", "anticipo").split(",") if c.strip()}
     for l in lineas_raw:
+        if cod.get(l["product_id"][0], "").strip().lower() in anticipos:
+            continue  # producto [anticipo] Anticipo del bien o servicio: no es venta
         m = mv[l["move_id"][0]]
         pid, pnom = (m["partner_id"] or [0, ""])[0], (m["partner_id"] or [0, ""])[1]
         out.append({"vendedor": (m["invoice_user_id"] or [0, "SIN VENDEDOR"])[1], "cliente_id": pid, "cliente": pnom,

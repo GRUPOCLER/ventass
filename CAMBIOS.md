@@ -17,3 +17,9 @@
 
 ## CORS
 - CORS_ORIGINS tolera espacios, comillas, punto y coma y diagonal final. Un origen que no esta en la lista recibe 400 en el OPTIONS (preflight): es lo que se ve en el log cuando el login falla desde el navegador.
+
+## Filtros base del reporte
+- Estado: solo publicadas (excluye borrador y cancelado).
+- Tipo: factura de cliente (out_invoice) y nota de credito de cliente (out_refund, se resta). Por defecto restar notas = si.
+- Fecha de factura dentro del mes elegido.
+- Se excluye el producto con codigo "anticipo" (variable CODIGOS_ANTICIPO).

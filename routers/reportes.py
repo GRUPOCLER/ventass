@@ -32,7 +32,7 @@ async def _contexto(db, periodo, vendedor, u, notas):
 
 
 @router.get("/cumplimiento")
-async def cumplimiento(periodo: str, vendedor: str = None, notas_credito: bool = False,
+async def cumplimiento(periodo: str, vendedor: str = None, notas_credito: bool = True,
                        db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
     vendedor, cat, reglas, lineas = await _contexto(db, periodo, vendedor, u, notas_credito)
     res = ventas.calcular(lineas, cat, reglas)
@@ -46,12 +46,12 @@ async def cumplimiento(periodo: str, vendedor: str = None, notas_credito: bool =
                       "monto_marcado": round(v["monto_marcado"], 2),
                       "cumplimiento_sin_marcado": round((v["monto"] - v["monto_marcado"]) / meta, 4) if meta else None,
                       "faltante": round(max(meta - v["monto"], 0), 2) if meta else None})
-    return {"periodo": periodo, "criterio": "fecha de factura, subtotal sin IVA, facturas publicadas" + (", con notas de crédito" if notas_credito else ", sin notas de crédito"),
+    return {"periodo": periodo, "criterio": "fecha de factura, subtotal sin IVA, facturas publicadas (sin borrador ni canceladas), sin producto anticipo" + (", con notas de crédito" if notas_credito else ", sin notas de crédito"),
             "filas": filas, "excluido": res["excluido"], "codigos_sin_categoria": res["codigos_sin_categoria"]}
 
 
 @router.get("/clientes-zona")
-async def clientes_zona(periodo_a: str, periodo_b: str, vendedor: str = None, notas_credito: bool = False,
+async def clientes_zona(periodo_a: str, periodo_b: str, vendedor: str = None, notas_credito: bool = True,
                         db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
     out, cat_res = {}, {}
     for clave, per in (("a", periodo_a), ("b", periodo_b)):

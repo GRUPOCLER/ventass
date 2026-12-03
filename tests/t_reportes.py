@@ -66,13 +66,13 @@ async def main():
             await c.post("/api/metas/cargar", headers=A, files={"archivo": ("m.xlsx", xlsx([["VENDEDOR","PERIODO","META"],["Edgar Murillo","2026-11",1200],["Ana Lopez","2026-11",3000]]))})
             for r in ({"vendedor":"*","tipo":"cliente","valor":"Agroindustrias Raiker"},{"vendedor":"Edgar Murillo","tipo":"marca","valor":"EFCO"},{"vendedor":"*","tipo":"codigo","valor":"FB1","efecto":"piezas"}):
                 await c.post("/api/reglas", headers=A, json=r)
-            r = (await c.get("/api/reportes/cumplimiento?periodo=2026-11", headers=A)).json(); f = {x["vendedor"]: x for x in r["filas"]}
+            r = (await c.get("/api/reportes/cumplimiento?periodo=2026-11&notas_credito=false", headers=A)).json(); f = {x["vendedor"]: x for x in r["filas"]}
             # Edgar: A1 1000 + FB1 86.20 (EFCO y Raiker fuera) = 1086.20; piezas solo A1 = 2
             ok(f["Edgar Murillo"]["venta"] == 1086.2 and f["Edgar Murillo"]["piezas"] == 2, f"Edgar: monto 1086.20 y 2 piezas {f['Edgar Murillo']}")
             ok(f["Edgar Murillo"]["monto_marcado"] == 86.2 and f["Edgar Murillo"]["cumplimiento_sin_marcado"] == round(1000/1200, 4), "flete cuenta monto pero no piezas; cumplimiento sin flete")
             ok(f["Ana Lopez"]["venta"] == 2200 + 0 and f["Ana Lopez"]["cumplimiento"] == round(2200/3000, 4), "Ana: EFCO si cuenta (regla era solo de Edgar)")
             ok(r["excluido"].get("marca=EFCO", {}).get("monto") == 500.0 and r["excluido"].get("cliente=Agroindustrias Raiker", {}).get("monto") == 9999.0, "resumen de lo excluido")
-            ok(all(("out_refund" not in d[0][2]) for d in dominios), "sin notas de credito por defecto")
+            ok(all(("out_refund" not in d[0][2]) for d in dominios), "notas_credito=false no pide out_refund")
             ok(all(["state", "=", "posted"] in d and ["invoice_date", ">=", "2026-11-01"] in d or ["invoice_date", ">=", "2025-11-01"] in d for d in dominios), "solo publicadas y por fecha de factura")
             r = (await c.get("/api/reportes/cumplimiento?periodo=2026-11&notas_credito=true", headers=A)).json(); f = {x["vendedor"]: x for x in r["filas"]}
             ok(f["Edgar Murillo"]["venta"] == 686.2, f"con notas de credito resta 400 -> 686.20 ({f['Edgar Murillo']['venta']})")
