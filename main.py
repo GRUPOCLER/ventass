@@ -43,7 +43,7 @@ def _origenes():
 
 
 origenes = _origenes()
-print(f"[cors] origenes permitidos: {origenes} (variable CORS_ORIGINS={os.getenv('CORS_ORIGINS', '<no definida>')!r})")
+print(f"[cors] origenes permitidos: {origenes} (variable CORS_ORIGINS={os.getenv('CORS_ORIGINS', '<no definida>')!r})", flush=True)
 app.add_middleware(CORSMiddleware, allow_origins=origenes, allow_methods=["*"], allow_headers=["*"])
 
 app.include_router(odoo.router, prefix="/api/odoo", tags=["odoo"])
