@@ -35,3 +35,6 @@ Ver AUDITORIA.md. Variables nuevas: ANOMALIA_MONTO_MIN (default 20000), CODIGOS_
 
 ## Equipo de ventas
 Se lee account.move.team_id si existe (fields_get); si no, todo cae en SIN EQUIPO. GET /api/reportes/filtros lista vendedores y equipos. Parametro equipo en todos los reportes; agrupar=equipo en flujo; Cumplimiento devuelve filas y equipos.
+
+## Reporte narrativo
+GET /api/analitica/reporte?periodos=AAAA-MM,...&comparar=anterior,anio&audiencia=dg|dc|vend. Hasta 12 meses; periodo anterior = mismos meses desplazados la cantidad de meses del rango; anio anterior = 12 meses atras. Un vendedor siempre recibe su propio reporte.

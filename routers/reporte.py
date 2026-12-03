@@ -47,7 +47,7 @@ def _m(x):
     return f"{s}${x / 1e6:,.1f} M" if x >= 1_000_000 else f"{s}${x:,.0f}"
 
 
-def _p(x): return f"{abs(x):.0%}"
+def _p(x): return f"{abs(x):.1%}" if abs(x) < 0.1 else f"{abs(x):.0%}"
 def _pl(n, uno, varios): return f"{n} {uno if n == 1 else varios}"
 def _var(a, b): return round(a / b - 1, 4) if b else None
 
@@ -205,7 +205,10 @@ async def reporte(periodos: str, comparar: str = "anterior,anio", audiencia: str
 
     def titular_base():
         if prim:
-            t = f"{'Crecimos' if v_p is not None and v_p >= 0 else 'Caímos'} {_p(v_p) if v_p is not None else '0%'}: vendimos {_m(V)} en {etq} frente a {_m(Bp['monto'])} en {etq_c[prim]}"
+            if v_p is None or abs(v_p) < 0.01:
+                t = f"Nos mantuvimos estables: vendimos {_m(V)} en {etq} frente a {_m(Bp['monto'])} en {etq_c[prim]}"
+            else:
+                t = f"{'Crecimos' if v_p >= 0 else 'Caímos'} {_p(v_p)}: vendimos {_m(V)} en {etq} frente a {_m(Bp['monto'])} en {etq_c[prim]}"
         else:
             t = f"Vendimos {_m(V)} en {etq}"
         if meta: t += f", {cump:.0%} de la meta de {_m(meta)}"
@@ -274,7 +277,7 @@ async def reporte(periodos: str, comparar: str = "anterior,anio", audiencia: str
         nombre = vendedor or "tú"
         faltante = max(meta - V, 0) if meta else None
         titular = (f"Llevas {_m(V)} en {etq}: {cump:.0%} de tu meta" + (f"; te faltan {_m(faltante)}" if faltante else "; ¡meta cumplida!")) if meta else f"Llevas {_m(V)} en {etq}"
-        resumen = (f"Tu venta {'subió' if (v_p or 0) >= 0 else 'bajó'} {_p(v_p)} frente a {que_comp}." if prim and v_p is not None else "Resultado de tu periodo.")
+        resumen = (("Tu venta se mantuvo estable" if abs(v_p) < 0.01 else f"Tu venta {'subió' if v_p >= 0 else 'bajó'} {_p(v_p)}") + f" frente a {que_comp}." if prim and v_p is not None else "Resultado de tu periodo.")
         mensajes.append({"id": "avance", "titulo": "Tu avance", "tipo": "bien" if (not meta or cump >= 0.8) else "alerta",
                          "texto": (f"Vas en {cump:.0%} de tu meta de {_m(meta)}. " if meta else "Aún no hay meta cargada para estos meses. ") +
                                   (f"Frente a {que_comp} ({etq_c[prim]}), {'sumaste' if (d_p or 0) >= 0 else 'perdiste'} {_m(abs(d_p))}." if prim else "")})
