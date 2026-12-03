@@ -44,7 +44,13 @@ def _origenes():
 
 origenes = _origenes()
 print(f"[cors] origenes permitidos: {origenes} (variable CORS_ORIGINS={os.getenv('CORS_ORIGINS', '<no definida>')!r})", flush=True)
-app.add_middleware(CORSMiddleware, allow_origins=origenes, allow_methods=["*"], allow_headers=["*"])
+# Se permite cualquier origen mientras se estabiliza el despliegue: la autenticacion va en la cabecera Authorization (sin cookies).
+# Para restringir despues: CORS_ESTRICTO=1 y CORS_ORIGINS=<url del front>.
+if os.getenv("CORS_ESTRICTO") == "1":
+    app.add_middleware(CORSMiddleware, allow_origins=origenes, allow_methods=["*"], allow_headers=["*"])
+else:
+    app.add_middleware(CORSMiddleware, allow_origin_regex=".*", allow_methods=["*"], allow_headers=["*"])
+    print("[cors] modo abierto (CORS_ESTRICTO no activo)", flush=True)
 
 app.include_router(odoo.router, prefix="/api/odoo", tags=["odoo"])
 app.include_router(r_auth.router, prefix="/api/auth", tags=["auth"])
