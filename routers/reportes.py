@@ -112,3 +112,61 @@ async def categorias(periodo_a: str, periodo_b: str, vendedor: str = None, notas
     tot = {"piezas_a": round(sum(f["piezas_a"] for f in acum["divisiones"].values()), 2), "piezas_b": round(sum(f["piezas_b"] for f in acum["divisiones"].values()), 2),
            "monto_a": round(sum(f["monto_a"] for f in acum["divisiones"].values()), 2), "monto_b": round(total_b, 2)}
     return {"periodo_a": periodo_a, "periodo_b": periodo_b, "vendedor": vendedor, "total": tot, **out, "excluido_b": excl}
+
+
+@router.get("/ya-no-asignados")
+async def ya_no_asignados(periodo_a: str, periodo_b: str, vendedor: str = None, notas_credito: bool = True,
+                          db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
+    """Clientes a los que el vendedor les ha vendido alguna vez y que hoy tienen otro vendedor (o ninguno) en Odoo,
+    con su desempeno en los dos periodos sumando TODOS los vendedores."""
+    if u.rol == "vendedor":
+        vendedor = u.vendedor_odoo
+    if not vendedor:
+        raise HTTPException(400, "Indica el vendedor.")
+    try:
+        hist = await ventas.clientes_historicos(vendedor)
+    except PermissionError as e:
+        raise HTTPException(500, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"No se pudo leer Odoo: {e}")
+    acum = {}
+    for clave, per in (("a", periodo_a), ("b", periodo_b)):
+        _, cat, reglas, lineas = await _contexto(db, per, None, u if u.rol != "vendedor" else _como_jefe(u), notas_credito)
+        res = ventas.calcular(lineas, cat, reglas)
+        for nombre_v, v in res["vendedores"].items():
+            for cid, c in v["clientes"].items():
+                f = acum.setdefault(cid, {"piezas_a": 0.0, "piezas_b": 0.0, "monto_a": 0.0, "monto_b": 0.0, "vendio_a": set(), "vendio_b": set()})
+                f["piezas_" + clave] += c["piezas"]; f["monto_" + clave] += c["monto"]
+                if c["monto"]:
+                    f["vendio_" + clave].add(nombre_v)
+    reglas_cli = [r for r in [{"vendedor": r.vendedor, "valor": r.valor} for r in (await db.execute(select(ReglaExclusion).where(
+        ReglaExclusion.activa.is_(True), ReglaExclusion.tipo == "cliente", ReglaExclusion.efecto == "todo"))).scalars()] if r["vendedor"] in ("*", vendedor)]
+    filas = []
+    for cid, h in hist.items():
+        if h["actual"] == vendedor or any(_nn(r["valor"]) in _nn(h["cliente"]) for r in reglas_cli):
+            continue
+        f = acum.get(cid, {"piezas_a": 0.0, "piezas_b": 0.0, "monto_a": 0.0, "monto_b": 0.0, "vendio_a": set(), "vendio_b": set()})
+        a, b = f["monto_a"], f["monto_b"]
+        filas.append({"cliente": h["cliente"], "zona": ventas.zona_de(h["etiquetas"]), "vendedor_actual": h["actual"],
+                      "piezas_a": round(f["piezas_a"], 2), "piezas_b": round(f["piezas_b"], 2), "monto_a": round(a, 2), "monto_b": round(b, 2),
+                      "dif_monto": round(b - a, 2), "var_monto": round(b / a - 1, 4) if a else None, "estado": _estado(a, b),
+                      "vendio_a": ", ".join(sorted(f["vendio_a"])), "vendio_b": ", ".join(sorted(f["vendio_b"]))})
+    filas.sort(key=lambda r: (r["zona"], -r["monto_a"], -r["monto_b"]))
+    zonas = {}
+    for r in filas:
+        z = zonas.setdefault(r["zona"], {"zona": r["zona"], "clientes": 0, "activos_a": 0, "activos_b": 0, "piezas_a": 0.0, "piezas_b": 0.0, "monto_a": 0.0, "monto_b": 0.0})
+        z["clientes"] += 1; z["activos_a"] += r["monto_a"] > 0; z["activos_b"] += r["monto_b"] > 0
+        for k in ("piezas_a", "piezas_b", "monto_a", "monto_b"):
+            z[k] = round(z[k] + r[k], 2)
+    return {"periodo_a": periodo_a, "periodo_b": periodo_b, "vendedor": vendedor, "zonas": list(zonas.values()), "filas": filas}
+
+
+def _nn(s) -> str:
+    return " ".join(str(s or "").split()).upper()
+
+
+def _como_jefe(u):
+    """El vendedor consulta a todos los vendedores solo para sus propios clientes ya no asignados: se usa un usuario neutro para _contexto."""
+    class _J:
+        rol = "jefe"; vendedor_odoo = None
+    return _J()

@@ -35,16 +35,19 @@ def handler(req):
     metodos.append(method)
     if model == "account.move":
         dominios.append(args[0]); d = args[0]
-        desde = next(c[2] for c in d if c[0] == "invoice_date" and c[1] == ">=")[:7]
-        tipos = next(c[2] for c in d if c[0] == "move_type")
+        fd = [c[2] for c in d if c[0] == "invoice_date" and c[1] == ">="]
+        tipos = next(c[2] for c in d if c[0] == "move_type"); tipos = tipos if isinstance(tipos, list) else [tipos]
         ven = [c[2] for c in d if c[0] == "invoice_user_id.name"]
-        r = [m for m in MOVES.get(desde, []) if m["move_type"] in tipos and (not ven or m["invoice_user_id"][1] == ven[0])]
+        base = MOVES.get(fd[0][:7], []) if fd else [m for v in MOVES.values() for m in v]
+        r = [m for m in base if m["move_type"] in tipos and (not ven or m["invoice_user_id"][1] == ven[0])]
         return httpx.Response(200, json={"result": r})
     if model == "account.move.line":
         ids = args[0][0][2]
         return httpx.Response(200, json={"result": [{"move_id": [m, "x"], "product_id": [pr, "p"], "quantity": q, "price_subtotal": s} for m, pr, q, s in LINES if m in ids]})
     if model == "product.product": return httpx.Response(200, json={"result": [{"id": i, "default_code": PROD[i]} for i in args[0]]})
-    if model == "res.partner": return httpx.Response(200, json={"result": [{"id": i, "category_id": [1] if i in (100, 101) else []} for i in args[0]]})
+    if model == "res.partner":
+        ACT = {100: [11, "Ana Lopez"], 101: [10, "Edgar Murillo"], 102: False}
+        return httpx.Response(200, json={"result": [{"id": i, "name": {100: "CLIENTE UNO", 101: "AGROINDUSTRIAS RAIKER SA", 102: "CLIENTE DOS"}[i], "user_id": ACT[i], "category_id": [1] if i in (100, 101) else []} for i in args[0]]})
     if model == "res.partner.category": return httpx.Response(200, json={"result": [{"id": 1, "name": "BAJIO"}]})
     return httpx.Response(200, json={"result": []})
 odoo._TRANSPORT = httpx.MockTransport(handler)
@@ -92,6 +95,13 @@ async def main():
             ok(abs(cg["total"]["monto_b"] - ve) < 0.01, f"categorias: total {cg['total']['monto_b']} = cumplimiento {ve}")
             ok(abs(sum(r["monto_b"] for r in cg["grupos"]) - ve) < 0.01 and abs(sum(r["monto_b"] for r in cg["marcas"]) - ve) < 0.01, "grupos y marcas suman lo mismo")
             ok(all(r["estado"] in ("Nuevo", "Sin compra", "Compra en ambos", "Sin movimiento") for r in cg["divisiones"]) and len(cg["divisiones"]) > 0, "divisiones con estado")
+            yn = (await c.get("/api/reportes/ya-no-asignados?periodo_a=2025-11&periodo_b=2026-11&vendedor=Edgar%20Murillo&notas_credito=false", headers=A)).json()
+            fy = {x["cliente"]: x for x in yn["filas"]}
+            ok(set(fy) == {"CLIENTE UNO", "CLIENTE DOS"}, f"ya no asignados: {sorted(fy)} (Raiker fuera por regla, ninguna fila de Edgar actual)")
+            ok(fy["CLIENTE UNO"]["vendedor_actual"] == "Ana Lopez" and fy["CLIENTE UNO"]["monto_b"] == 1000 + 86.2 + 2200 and "Ana Lopez" in fy["CLIENTE UNO"]["vendio_b"] and "Edgar Murillo" in fy["CLIENTE UNO"]["vendio_b"], f"cliente uno suma todos los vendedores {fy['CLIENTE UNO']}")
+            ok(fy["CLIENTE DOS"]["vendedor_actual"] == "SIN VENDEDOR" and fy["CLIENTE DOS"]["estado"] == "Sin compra", "cliente sin vendedor hoy")
+            yv = (await c.get("/api/reportes/ya-no-asignados?periodo_a=2025-11&periodo_b=2026-11", headers=V)).json()
+            ok(yv["vendedor"] == "Edgar Murillo" and len(yv["filas"]) == 2, "vendedor ve solo sus ya no asignados")
             ok(set(metodos) <= {"search_read", "read"}, f"Odoo: solo lectura ({set(metodos)})")
     print("FALLAS:", fallas or "ninguna")
 asyncio.run(main())

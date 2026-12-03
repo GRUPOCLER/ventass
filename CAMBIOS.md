@@ -26,3 +26,6 @@
 
 ## Reporte categorias
 GET /api/reportes/categorias: division, grupo y marca en dos periodos; total igual a Cumplimiento.
+
+## Ya no asignados
+GET /api/reportes/ya-no-asignados: clientes historicos del vendedor con otro vendedor actual (res.partner.user_id); montos de todos los vendedores.

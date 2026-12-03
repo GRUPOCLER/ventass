@@ -132,3 +132,26 @@ async def lineas_facturas(periodo: str, vendedor: str = None, incluir_notas_cred
                     "codigo": cod.get(l["product_id"][0], ""), "cantidad": l["quantity"], "subtotal": l["price_subtotal"],
                     "nota_credito": m["move_type"] == "out_refund", "etiquetas": [tag_nombre[t] for t in tags.get(pid, []) if t in tag_nombre]})
     return out
+
+
+async def clientes_historicos(vendedor: str) -> dict:
+    """Clientes a los que `vendedor` ha facturado alguna vez (facturas publicadas) y su vendedor ACTUAL en Odoo (res.partner.user_id)."""
+    dom = [["move_type", "=", "out_invoice"], ["state", "=", "posted"], ["invoice_user_id.name", "=", vendedor]]
+    cia = os.getenv("ODOO_COMPANY_ID")
+    if cia:
+        dom.append(["company_id", "=", int(cia)])
+    moves = await odoo.search_read("account.move", dom, ["partner_id"])
+    ids = sorted({m["partner_id"][0] for m in moves if m.get("partner_id")})
+    out = {}
+    for i in range(0, len(ids), 400):
+        for p in await odoo.rpc("res.partner", "read", [ids[i:i + 400], ["name", "user_id", "category_id"]], {"context": {"active_test": False}}):
+            out[p["id"]] = {"cliente": p.get("name") or "", "actual": (p.get("user_id") or [0, ""])[1] or "SIN VENDEDOR",
+                            "tags": p.get("category_id") or []}
+    todos = sorted({t for v in out.values() for t in v["tags"]})
+    nombres = {}
+    for i in range(0, len(todos), 400):
+        for t in await odoo.rpc("res.partner.category", "read", [todos[i:i + 400], ["name"]]):
+            nombres[t["id"]] = t["name"]
+    for v in out.values():
+        v["etiquetas"] = [nombres[t] for t in v.pop("tags") if t in nombres]
+    return out
