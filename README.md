@@ -19,4 +19,4 @@ FastAPI + SQLAlchemy async + Postgres (backend, este repo) · React + Vite (fron
 Revisar la conexion a Odoo: `GET /api/odoo/estado` (no muestra valores, solo si faltan variables, version y login).
 
 ## Pruebas
-`python3 tests/t_odoo.py`, `python3 tests/t_nucleo.py` y `python3 tests/t_reportes.py` (las dos ultimas necesitan un Postgres local; ver DATABASE_URL dentro de cada archivo).
+`python3 tests/t_odoo.py`, `python3 tests/t_cors.py`, `python3 tests/t_nucleo.py` y `python3 tests/t_reportes.py` (las dos ultimas necesitan un Postgres local; ver DATABASE_URL dentro de cada archivo).

@@ -14,3 +14,6 @@
 - Fuente: facturas de cliente publicadas por fecha de factura, subtotal sin IVA. Notas de credito apagadas por defecto (`notas_credito=true` las resta).
 - Vendedor solo ve lo suyo; jefe y admin ven todos. Variables opcionales: `ZONAS_ETIQUETAS` (etiquetas que cuentan como zona) y `ODOO_COMPANY_ID`.
 - Nombres de campos de Odoo v19 sin validar contra la base real: probar con GET /api/odoo/estado y un reporte de un mes conocido.
+
+## CORS
+- CORS_ORIGINS tolera espacios, comillas, punto y coma y diagonal final. Un origen que no esta en la lista recibe 400 en el OPTIONS (preflight): es lo que se ve en el log cuando el login falla desde el navegador.

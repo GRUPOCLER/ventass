@@ -34,7 +34,15 @@ async def _admins_de_entorno():
 
 app = FastAPI(title="CLER Ventas", version="0.1.0", lifespan=lifespan)
 
-origenes = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+def _origenes():
+    """CORS_ORIGINS: lista separada por comas. Tolera espacios, comillas y diagonal final (el navegador manda el origen sin diagonal)."""
+    crudo = os.getenv("CORS_ORIGINS", "*")
+    lista = [o.strip().strip("\"'").rstrip("/") for o in crudo.replace(";", ",").split(",")]
+    lista = [o for o in lista if o]
+    return ["*"] if (not lista or "*" in lista) else lista
+
+
+origenes = _origenes()
 app.add_middleware(CORSMiddleware, allow_origins=origenes, allow_methods=["*"], allow_headers=["*"])
 
 app.include_router(odoo.router, prefix="/api/odoo", tags=["odoo"])
