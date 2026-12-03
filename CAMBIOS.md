@@ -32,3 +32,6 @@ GET /api/reportes/ya-no-asignados: clientes historicos del vendedor con otro ven
 
 ## Auditoria
 Ver AUDITORIA.md. Variables nuevas: ANOMALIA_MONTO_MIN (default 20000), CODIGOS_ANTICIPO (default anticipo), CORS_ESTRICTO.
+
+## Equipo de ventas
+Se lee account.move.team_id si existe (fields_get); si no, todo cae en SIN EQUIPO. GET /api/reportes/filtros lista vendedores y equipos. Parametro equipo en todos los reportes; agrupar=equipo en flujo; Cumplimiento devuelve filas y equipos.
