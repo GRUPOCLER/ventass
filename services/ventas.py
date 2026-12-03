@@ -48,7 +48,7 @@ def clasificar(linea: dict, catalogo: dict, reglas: list):
 
 def calcular(lineas: list, catalogo: dict, reglas: list) -> dict:
     """Agrega por vendedor y cliente. Devuelve totales, detalle por cliente/division y un resumen de lo excluido."""
-    por_v = defaultdict(lambda: {"monto": 0.0, "piezas": 0.0, "monto_marcado": 0.0, "clientes": {}, "divisiones": {}, "grupos": {}, "marcas": {}})
+    por_v = defaultdict(lambda: {"monto": 0.0, "piezas": 0.0, "monto_marcado": 0.0, "clientes": {}, "divisiones": {}, "grupos": {}, "marcas": {}, "div_marca": {}})
     excl = defaultdict(lambda: {"lineas": 0, "monto": 0.0})
     sin_cat = set()
     for l in lineas:
@@ -73,7 +73,8 @@ def calcular(lineas: list, catalogo: dict, reglas: list) -> dict:
             c["piezas"] += pzs
         div = (cat or {}).get("division") or "SIN CATEGORIA"
         for dic, clave in ((v["divisiones"], div), (v["grupos"], (div, (cat or {}).get("grupo") or "SIN GRUPO")),
-                           (v["marcas"], (cat or {}).get("marca") or "SIN MARCA")):
+                           (v["marcas"], (cat or {}).get("marca") or "SIN MARCA"),
+                           (v["div_marca"], (div, (cat or {}).get("marca") or "SIN MARCA"))):
             d = dic.setdefault(clave, {"monto": 0.0, "piezas": 0.0})
             d["monto"] += monto
             if ef != "piezas":
@@ -89,7 +90,38 @@ def zona_de(etiquetas: list) -> str:
     return SIN_ZONA
 
 
+_CACHE: dict = {}
+_LOCKS: dict = {}
+
+
+def _ttl(periodo: str) -> int:
+    """Mes en curso: 10 min. Meses cerrados: 6 h (las facturas publicadas casi no cambian)."""
+    from datetime import datetime
+    return 600 if periodo >= datetime.now().strftime("%Y-%m") else 21600
+
+
+def limpiar_cache() -> int:
+    n = len(_CACHE); _CACHE.clear(); return n
+
+
 async def lineas_facturas(periodo: str, vendedor: str = None, incluir_notas_credito: bool = True) -> list:
+    """Lineas de facturas con cache en memoria (clave periodo+vendedor+notas). Evita repetir lecturas a Odoo entre pestanas y usuarios."""
+    import asyncio, time
+    clave = (periodo, vendedor or "", bool(incluir_notas_credito), os.getenv("ODOO_COMPANY_ID", ""))
+    hit = _CACHE.get(clave)
+    if hit and time.time() - hit[0] < _ttl(periodo):
+        return hit[1]
+    lock = _LOCKS.setdefault(clave, asyncio.Lock())
+    async with lock:   # si dos pantallas piden lo mismo a la vez, solo una consulta va a Odoo
+        hit = _CACHE.get(clave)
+        if hit and time.time() - hit[0] < _ttl(periodo):
+            return hit[1]
+        datos = await _lineas_facturas_odoo(periodo, vendedor, incluir_notas_credito)
+        _CACHE[clave] = (time.time(), datos)
+        return datos
+
+
+async def _lineas_facturas_odoo(periodo: str, vendedor: str = None, incluir_notas_credito: bool = True) -> list:
     d, h = rango(periodo)
     tipos = ["out_invoice"] + (["out_refund"] if incluir_notas_credito else [])
     dom = [["move_type", "in", tipos], ["state", "=", "posted"], ["invoice_date", ">=", d], ["invoice_date", "<=", h]]
@@ -102,11 +134,15 @@ async def lineas_facturas(periodo: str, vendedor: str = None, incluir_notas_cred
     if not moves:
         return []
     mv = {m["id"]: m for m in moves}
-    lineas_raw = []
+    import asyncio
     ids = list(mv)
-    for i in range(0, len(ids), 400):
-        lineas_raw += await odoo.search_read("account.move.line", [["move_id", "in", ids[i:i + 400]], ["display_type", "=", "product"], ["product_id", "!=", False]],
-                                             ["move_id", "product_id", "quantity", "price_subtotal"])
+    sem = asyncio.Semaphore(3)   # hasta 3 lecturas en paralelo para no saturar a Odoo
+
+    async def _trozo(chunk):
+        async with sem:
+            return await odoo.search_read("account.move.line", [["move_id", "in", chunk], ["display_type", "=", "product"], ["product_id", "!=", False]],
+                                          ["move_id", "product_id", "quantity", "price_subtotal"])
+    lineas_raw = [l for parte in await asyncio.gather(*[_trozo(ids[i:i + 400]) for i in range(0, len(ids), 400)]) for l in parte]
     prod_ids = sorted({l["product_id"][0] for l in lineas_raw})
     cod = {}
     for i in range(0, len(prod_ids), 400):

@@ -1,6 +1,6 @@
 import os, sys, importlib
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.update(DATABASE_URL="postgresql://postgres@/ventas_t?host=/tmp/pg&port=5544", JWT_SECRET="x"*32)
+os.environ.update(DATABASE_URL="postgresql://postgres@/ventas_t?host=/tmp/pg&port=5544", JWT_SECRET="x"*32, CORS_ESTRICTO="1")
 from fastapi.testclient import TestClient
 fallas = []
 def prueba(valor, origen, esperado, nombre):

@@ -14,12 +14,28 @@ def _ser(u: Usuario) -> dict:
             "vendedor_odoo": u.vendedor_odoo or "", "activo": bool(u.activo)}
 
 
+_FALLOS: dict = {}   # usuario -> [timestamps de intentos fallidos]; freno simple contra adivinar contrasenas
+MAX_FALLOS, VENTANA_S = 8, 600
+
+
+def _bloqueado(ent: str) -> bool:
+    import time
+    t = [x for x in _FALLOS.get(ent, []) if time.time() - x < VENTANA_S]
+    _FALLOS[ent] = t
+    return len(t) >= MAX_FALLOS
+
+
 @router.post("/login")
 async def login(body: dict, db: AsyncSession = Depends(get_db)):
+    import time
     ent = str(body.get("usuario", "")).strip().lower()
+    if _bloqueado(ent):
+        raise HTTPException(429, "Demasiados intentos. Espera 10 minutos e inténtalo de nuevo.")
     u = (await db.execute(select(Usuario).where((Usuario.usuario == ent) | (func.lower(Usuario.email) == ent)))).scalar_one_or_none()
     if not u or not u.activo or not verificar(str(body.get("password", "")), u.password_hash):
+        _FALLOS.setdefault(ent, []).append(time.time())
         raise HTTPException(401, "Usuario o contraseña incorrectos.")
+    _FALLOS.pop(ent, None)
     u.ultimo_acceso = datetime.utcnow()
     await db.commit()
     return {"token": crear_token(u.usuario), **_ser(u)}
