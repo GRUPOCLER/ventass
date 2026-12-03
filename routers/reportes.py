@@ -11,7 +11,7 @@ router = APIRouter()
 RE_PER = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
-async def _contexto(db, periodo, vendedor, u, notas):
+async def _contexto(db, periodo, vendedor, u, notas, equipo=None):
     if not RE_PER.match(periodo or ""):
         raise HTTPException(400, "El periodo debe ser AAAA-MM.")
     if u.rol == "vendedor":
@@ -23,7 +23,7 @@ async def _contexto(db, periodo, vendedor, u, notas):
     reglas = [{"vendedor": r.vendedor, "tipo": r.tipo, "valor": r.valor, "efecto": r.efecto, "activa": bool(r.activa), "nota": r.nota}
               for r in (await db.execute(select(ReglaExclusion).where(ReglaExclusion.activa.is_(True)))).scalars()]
     try:
-        lineas = await ventas.lineas_facturas(periodo, vendedor, notas)
+        lineas = ventas.filtrar_equipo(await ventas.lineas_facturas(periodo, vendedor, notas), None if u.rol == "vendedor" else equipo)
     except PermissionError as e:
         raise HTTPException(500, str(e))
     except Exception as e:
@@ -32,13 +32,13 @@ async def _contexto(db, periodo, vendedor, u, notas):
 
 
 @router.get("/cumplimiento")
-async def cumplimiento(periodo: str, vendedor: str = None, notas_credito: bool = True,
+async def cumplimiento(periodo: str, vendedor: str = None, equipo: str = None, notas_credito: bool = True,
                        db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
-    vendedor, cat, reglas, lineas = await _contexto(db, periodo, vendedor, u, notas_credito)
+    vendedor, cat, reglas, lineas = await _contexto(db, periodo, vendedor, u, notas_credito, equipo)
     res = ventas.calcular(lineas, cat, reglas)
     metas = {m.vendedor: float(m.monto) for m in (await db.execute(select(Meta).where(Meta.periodo == periodo))).scalars()}
     filas = []
-    for nombre in sorted(set(res["vendedores"]) | ({vendedor} if vendedor else set(metas) if u.rol != "vendedor" else set())):
+    for nombre in sorted(set(res["vendedores"]) | ({vendedor} if vendedor else set(metas) if (u.rol != "vendedor" and not equipo) else set())):
         v = res["vendedores"].get(nombre, {"monto": 0.0, "piezas": 0.0, "monto_marcado": 0.0})
         meta = metas.get(nombre)
         filas.append({"vendedor": nombre, "meta": meta, "venta": round(v["monto"], 2), "piezas": round(v["piezas"], 2),
@@ -46,16 +46,36 @@ async def cumplimiento(periodo: str, vendedor: str = None, notas_credito: bool =
                       "monto_marcado": round(v["monto_marcado"], 2),
                       "cumplimiento_sin_marcado": round((v["monto"] - v["monto_marcado"]) / meta, 4) if meta else None,
                       "faltante": round(max(meta - v["monto"], 0), 2) if meta else None})
-    return {"periodo": periodo, "criterio": "fecha de factura, subtotal sin IVA, facturas publicadas (sin borrador ni canceladas), sin producto anticipo" + (", con notas de crédito" if notas_credito else ", sin notas de crédito"),
+    # Agrupado por equipo de ventas: la meta del equipo es la suma de las metas de sus vendedores (equipo principal = donde mas vende).
+    principal = {}
+    for nombre_e, e in res["equipos"].items():
+        for nombre_v, d in e["vendedores"].items():
+            if nombre_v not in principal or d["monto"] > principal[nombre_v][1]:
+                principal[nombre_v] = (nombre_e, d["monto"])
+    por_equipo = {}
+    for f in filas:
+        eq = principal.get(f["vendedor"], (ventas.SIN_EQUIPO, 0))[0]
+        por_equipo.setdefault(eq, []).append(f)
+    equipos = []
+    for nombre_e in sorted(set(res["equipos"]) | set(por_equipo)):
+        e = res["equipos"].get(nombre_e, {"monto": 0.0, "piezas": 0.0, "monto_marcado": 0.0})
+        mi = por_equipo.get(nombre_e, [])
+        meta = sum(f["meta"] or 0 for f in mi) or None
+        equipos.append({"equipo": nombre_e, "meta": meta, "venta": round(e["monto"], 2), "piezas": round(e["piezas"], 2),
+                        "cumplimiento": round(e["monto"] / meta, 4) if meta else None, "monto_marcado": round(e["monto_marcado"], 2),
+                        "cumplimiento_sin_marcado": round((e["monto"] - e["monto_marcado"]) / meta, 4) if meta else None,
+                        "faltante": round(max(meta - e["monto"], 0), 2) if meta else None, "vendedores": mi})
+    equipos.sort(key=lambda x: -x["venta"])
+    return {"periodo": periodo, "equipos": equipos, "criterio": "fecha de factura, subtotal sin IVA, facturas publicadas (sin borrador ni canceladas), sin producto anticipo" + (", con notas de crédito" if notas_credito else ", sin notas de crédito"),
             "filas": filas, "excluido": res["excluido"], "codigos_sin_categoria": res["codigos_sin_categoria"]}
 
 
 @router.get("/clientes-zona")
-async def clientes_zona(periodo_a: str, periodo_b: str, vendedor: str = None, notas_credito: bool = True,
+async def clientes_zona(periodo_a: str, periodo_b: str, vendedor: str = None, equipo: str = None, notas_credito: bool = True,
                         db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
     out, cat_res = {}, {}
     for clave, per in (("a", periodo_a), ("b", periodo_b)):
-        vendedor_f, cat, reglas, lineas = await _contexto(db, per, vendedor, u, notas_credito)
+        vendedor_f, cat, reglas, lineas = await _contexto(db, per, vendedor, u, notas_credito, equipo)
         cat_res[clave] = ventas.calcular(lineas, cat, reglas)
     filas = {}
     for clave in ("a", "b"):
@@ -84,13 +104,13 @@ def _estado(a, b):
 
 
 @router.get("/categorias")
-async def categorias(periodo_a: str, periodo_b: str, vendedor: str = None, notas_credito: bool = True,
+async def categorias(periodo_a: str, periodo_b: str, vendedor: str = None, equipo: str = None, notas_credito: bool = True,
                      db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
     """Ventas por division, grupo y marca en dos periodos. El flete (efecto 'piezas') suma monto pero no piezas."""
     acum = {"divisiones": {}, "grupos": {}, "marcas": {}}
     excl = {}
     for clave, per in (("a", periodo_a), ("b", periodo_b)):
-        _, cat, reglas, lineas = await _contexto(db, per, vendedor, u, notas_credito)
+        _, cat, reglas, lineas = await _contexto(db, per, vendedor, u, notas_credito, equipo)
         res = ventas.calcular(lineas, cat, reglas)
         if clave == "b":
             excl = res["excluido"]
@@ -170,3 +190,40 @@ def _como_jefe(u):
     class _J:
         rol = "jefe"; vendedor_odoo = None
     return _J()
+
+
+_FILTROS: dict = {}
+
+
+@router.get("/filtros")
+async def filtros(db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
+    """Listas para los filtros: vendedores (con su equipo principal) y equipos de ventas. Sale de las facturas de los ultimos 3 meses,
+    de las metas y de los usuarios, para no depender de otro modelo de Odoo."""
+    import time
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    if u.rol == "vendedor":
+        return {"vendedores": [{"nombre": u.vendedor_odoo or "", "equipo": ""}], "equipos": []}
+    hit = _FILTROS.get("v")
+    if hit and time.time() - hit[0] < 3600:
+        return hit[1]
+    hoy = datetime.now(ZoneInfo("America/Mexico_City"))
+    pers = [f"{(hoy.year * 12 + hoy.month - 1 - k) // 12:04d}-{(hoy.year * 12 + hoy.month - 1 - k) % 12 + 1:02d}" for k in range(3)]
+    monto = {}
+    try:
+        for per in pers:
+            for l in await ventas.lineas_facturas(per, None, True):
+                d = monto.setdefault(l["vendedor"], {})
+                d[l["equipo"]] = d.get(l["equipo"], 0.0) + l["subtotal"]
+    except PermissionError as e:
+        raise HTTPException(500, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"No se pudo leer Odoo: {e}")
+    extra = {m for (m,) in (await db.execute(select(Meta.vendedor).distinct())).all()} | {v for (v,) in (await db.execute(
+        select(Usuario.vendedor_odoo).where(Usuario.vendedor_odoo.is_not(None)))).all() if v}
+    nombres = sorted((set(monto) | extra) - {"SIN VENDEDOR"}, key=str.lower)
+    vend = [{"nombre": n, "equipo": max(monto[n], key=monto[n].get) if n in monto else ""} for n in nombres]
+    equipos = sorted({v["equipo"] for v in vend if v["equipo"]})
+    out = {"vendedores": vend, "equipos": equipos, "periodos": pers}
+    _FILTROS["v"] = (time.time(), out)
+    return out

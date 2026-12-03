@@ -40,12 +40,12 @@ async def _base(db, u, periodo, vendedor):
     return vendedor, cat, reglas
 
 
-async def _cargar(periodos, vendedor, notas):
+async def _cargar(periodos, vendedor, notas, equipo=None):
     sem = asyncio.Semaphore(2)
 
     async def uno(p):
         async with sem:
-            return p, await ventas.lineas_facturas(p, vendedor, notas)
+            return p, ventas.filtrar_equipo(await ventas.lineas_facturas(p, vendedor, notas), equipo)
     try:
         return dict(await asyncio.gather(*[uno(p) for p in periodos]))
     except PermissionError as e:
@@ -66,17 +66,20 @@ async def limpiar_cache(u: Usuario = Depends(jefe_o_admin)):
 
 
 @router.get("/monitoreo")
-async def monitoreo(periodo: str, vendedor: str = None, meses_hist: int = 6, meses_sin: int = 2, notas_credito: bool = True,
+async def monitoreo(periodo: str, vendedor: str = None, equipo: str = None, meses_hist: int = 6, meses_sin: int = 2, notas_credito: bool = True,
                     db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
     meses_hist = max(3, min(12, meses_hist)); meses_sin = max(1, min(4, meses_sin, meses_hist - 1))
     vendedor, cat, reglas = await _base(db, u, periodo, vendedor)
     meses = _meses(periodo, meses_hist)
-    lineas_m = await _cargar(meses, vendedor, notas_credito)
+    equipo = None if u.rol == "vendedor" else equipo
+    lineas_m = await _cargar(meses, vendedor, notas_credito, equipo)
 
-    serie, cli, vend_mes = [], {}, defaultdict(dict)
+    serie, cli, vend_mes, eq_mes = [], {}, defaultdict(dict), defaultdict(dict)
     for m in meses:
         res = ventas.calcular(lineas_m[m], cat, reglas)
         activos = set()
+        for nombre_e, e in res["equipos"].items():
+            eq_mes[nombre_e][m] = e["monto"]
         for nombre_v, v in res["vendedores"].items():
             vend_mes[nombre_v][m] = v["monto"]
             for cid, c in v["clientes"].items():
@@ -115,6 +118,8 @@ async def monitoreo(periodo: str, vendedor: str = None, meses_hist: int = 6, mes
 
     # Anomalias de venta por vendedor y total (z-score contra los meses previos con venta)
     sujetos = dict(vend_mes)
+    if not vendedor and len(eq_mes) > 1:
+        sujetos.update({f"Equipo {k}": v for k, v in eq_mes.items()})
     if not vendedor:
         sujetos["TODOS LOS VENDEDORES"] = {s["periodo"]: s["monto"] for s in serie}
     for nombre, mm in sujetos.items():
@@ -176,21 +181,24 @@ def _top(d: dict, n: int, otros: str) -> dict:
 
 
 @router.get("/flujo")
-async def flujo(periodo: str, vendedor: str = None, notas_credito: bool = True, max_vendedores: int = 8, max_marcas: int = 8,
+async def flujo(periodo: str, vendedor: str = None, equipo: str = None, agrupar: str = "vendedor", notas_credito: bool = True, max_vendedores: int = 8, max_marcas: int = 8,
                 db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
     """Datos del diagrama Sankey: vendedor -> division -> marca (monto sin IVA). Solo flujos positivos."""
     vendedor, cat, reglas = await _base(db, u, periodo, vendedor)
-    lineas = (await _cargar([periodo], vendedor, notas_credito))[periodo]
+    lineas = (await _cargar([periodo], vendedor, notas_credito, None if u.rol == "vendedor" else equipo))[periodo]
     res = ventas.calcular(lineas, cat, reglas)
+    por_equipo = agrupar == "equipo"
+    fuente, otros = (res["equipos"], "Otros equipos") if por_equipo else (res["vendedores"], "Otros vendedores")
     v_div, div_marca, omitido = defaultdict(float), defaultdict(float), 0.0
-    tot_v = {n: v["monto"] for n, v in res["vendedores"].items() if v["monto"] > 0}
-    top_v = set(_top(tot_v, max(1, max_vendedores), "Otros vendedores"))
+    tot_v = {n: v["monto"] for n, v in fuente.items() if v["monto"] > 0}
+    top_v = set(_top(tot_v, max(1, max_vendedores), otros))
     marca_tot = defaultdict(float)
-    for nombre, v in res["vendedores"].items():
+    for nombre, v in fuente.items():
         for div, d in v["divisiones"].items():
             if d["monto"] <= 0:
                 omitido += d["monto"]; continue
-            v_div[(nombre if nombre in top_v else "Otros vendedores", div)] += d["monto"]
+            v_div[(nombre if nombre in top_v else otros, div)] += d["monto"]
+    for v in res["vendedores"].values():
         for (div, marca), d in v["div_marca"].items():
             if d["monto"] > 0:
                 div_marca[(div, marca)] += d["monto"]; marca_tot[marca] += d["monto"]
@@ -217,5 +225,5 @@ async def flujo(periodo: str, vendedor: str = None, notas_credito: bool = True, 
             nodos[l["source"]]["valor"] += l["valor"]
     for n in nodos:
         n["valor"] = round(n["valor"], 2)
-    return {"periodo": periodo, "vendedor": vendedor, "columnas": ["Vendedor", "División", "Marca"], "nodos": nodos, "enlaces": links,
+    return {"periodo": periodo, "vendedor": vendedor, "columnas": ["Equipo" if por_equipo else "Vendedor", "División", "Marca"], "nodos": nodos, "enlaces": links,
             "total": round(sum(v_div.values()), 2), "omitido_negativo": round(omitido, 2)}

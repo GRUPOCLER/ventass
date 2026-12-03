@@ -33,6 +33,7 @@ def handler(req):
     if p["service"] == "common": return httpx.Response(200, json={"result": 7})
     model, method, args, kw = p["args"][3], p["args"][4], p["args"][5], p["args"][6]
     metodos.append(method)
+    if model == "account.move" and method == "fields_get": return httpx.Response(200, json={"result": {}})
     if model == "account.move":
         dominios.append(args[0]); d = args[0]
         fd = [c[2] for c in d if c[0] == "invoice_date" and c[1] == ">="]
@@ -102,6 +103,6 @@ async def main():
             ok(fy["CLIENTE DOS"]["vendedor_actual"] == "SIN VENDEDOR" and fy["CLIENTE DOS"]["estado"] == "Sin compra", "cliente sin vendedor hoy")
             yv = (await c.get("/api/reportes/ya-no-asignados?periodo_a=2025-11&periodo_b=2026-11", headers=V)).json()
             ok(yv["vendedor"] == "Edgar Murillo" and len(yv["filas"]) == 2, "vendedor ve solo sus ya no asignados")
-            ok(set(metodos) <= {"search_read", "read"}, f"Odoo: solo lectura ({set(metodos)})")
+            ok(set(metodos) <= {"search_read", "read", "fields_get"}, f"Odoo: solo lectura ({set(metodos)})")
     print("FALLAS:", fallas or "ninguna")
 asyncio.run(main())

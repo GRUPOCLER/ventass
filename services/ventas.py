@@ -48,6 +48,7 @@ def clasificar(linea: dict, catalogo: dict, reglas: list):
 
 def calcular(lineas: list, catalogo: dict, reglas: list) -> dict:
     """Agrega por vendedor y cliente. Devuelve totales, detalle por cliente/division y un resumen de lo excluido."""
+    por_e = defaultdict(lambda: {"monto": 0.0, "piezas": 0.0, "monto_marcado": 0.0, "vendedores": {}, "divisiones": {}})
     por_v = defaultdict(lambda: {"monto": 0.0, "piezas": 0.0, "monto_marcado": 0.0, "clientes": {}, "divisiones": {}, "grupos": {}, "marcas": {}, "div_marca": {}})
     excl = defaultdict(lambda: {"lineas": 0, "monto": 0.0})
     sin_cat = set()
@@ -61,6 +62,17 @@ def calcular(lineas: list, catalogo: dict, reglas: list) -> dict:
         cat = catalogo.get(_n(l["codigo"]))
         if not cat:
             sin_cat.add(l["codigo"])
+        e = por_e[l.get("equipo") or SIN_EQUIPO]
+        ev = e["vendedores"].setdefault(l["vendedor"], {"monto": 0.0, "piezas": 0.0})
+        e["monto"] += monto; ev["monto"] += monto
+        if ef == "piezas":
+            e["monto_marcado"] += monto
+        else:
+            e["piezas"] += pzs; ev["piezas"] += pzs
+        ed = e["divisiones"].setdefault((cat or {}).get("division") or "SIN CATEGORIA", {"monto": 0.0, "piezas": 0.0})
+        ed["monto"] += monto
+        if ef != "piezas":
+            ed["piezas"] += pzs
         v = por_v[l["vendedor"]]
         v["monto"] += monto
         if ef == "piezas":
@@ -79,7 +91,7 @@ def calcular(lineas: list, catalogo: dict, reglas: list) -> dict:
             d["monto"] += monto
             if ef != "piezas":
                 d["piezas"] += pzs
-    return {"vendedores": dict(por_v), "excluido": {k: v for k, v in excl.items()}, "codigos_sin_categoria": sorted(sin_cat)[:50]}
+    return {"vendedores": dict(por_v), "equipos": dict(por_e), "excluido": {k: v for k, v in excl.items()}, "codigos_sin_categoria": sorted(sin_cat)[:50]}
 
 
 def zona_de(etiquetas: list) -> str:
@@ -92,6 +104,23 @@ def zona_de(etiquetas: list) -> str:
 
 _CACHE: dict = {}
 _LOCKS: dict = {}
+SIN_EQUIPO = "SIN EQUIPO"
+_TIENE_EQUIPO: dict = {}
+
+
+async def _campo_equipo() -> bool:
+    """account.move.team_id (Equipo de ventas). Se confirma una vez con fields_get; si no existe se agrupa todo en SIN EQUIPO."""
+    if "v" not in _TIENE_EQUIPO:
+        try:
+            campos = await odoo.rpc("account.move", "fields_get", [[]], {"attributes": ["string"]})
+            _TIENE_EQUIPO["v"] = isinstance(campos, dict) and "team_id" in campos
+        except Exception:
+            return False   # no se memoriza el fallo: se reintenta en la siguiente consulta
+    return _TIENE_EQUIPO["v"]
+
+
+def filtrar_equipo(lineas: list, equipo: str = None) -> list:
+    return [l for l in lineas if l.get("equipo") == equipo] if equipo else lineas
 
 
 def _ttl(periodo: str) -> int:
@@ -130,7 +159,8 @@ async def _lineas_facturas_odoo(periodo: str, vendedor: str = None, incluir_nota
         dom.append(["company_id", "=", int(cia)])
     if vendedor:
         dom.append(["invoice_user_id.name", "=", vendedor])
-    moves = await odoo.search_read("account.move", dom, ["id", "invoice_user_id", "partner_id", "move_type"])
+    con_equipo = await _campo_equipo()
+    moves = await odoo.search_read("account.move", dom, ["id", "invoice_user_id", "partner_id", "move_type"] + (["team_id"] if con_equipo else []))
     if not moves:
         return []
     mv = {m["id"]: m for m in moves}
@@ -164,7 +194,7 @@ async def _lineas_facturas_odoo(periodo: str, vendedor: str = None, incluir_nota
             continue  # producto [anticipo] Anticipo del bien o servicio: no es venta
         m = mv[l["move_id"][0]]
         pid, pnom = (m["partner_id"] or [0, ""])[0], (m["partner_id"] or [0, ""])[1]
-        out.append({"vendedor": (m["invoice_user_id"] or [0, "SIN VENDEDOR"])[1], "cliente_id": pid, "cliente": pnom,
+        out.append({"vendedor": (m["invoice_user_id"] or [0, "SIN VENDEDOR"])[1], "equipo": (m.get("team_id") or [0, SIN_EQUIPO])[1] or SIN_EQUIPO, "cliente_id": pid, "cliente": pnom,
                     "codigo": cod.get(l["product_id"][0], ""), "cantidad": l["quantity"], "subtotal": l["price_subtotal"],
                     "nota_credito": m["move_type"] == "out_refund", "etiquetas": [tag_nombre[t] for t in tags.get(pid, []) if t in tag_nombre]})
     return out
