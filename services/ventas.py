@@ -48,7 +48,7 @@ def clasificar(linea: dict, catalogo: dict, reglas: list):
 
 def calcular(lineas: list, catalogo: dict, reglas: list) -> dict:
     """Agrega por vendedor y cliente. Devuelve totales, detalle por cliente/division y un resumen de lo excluido."""
-    por_v = defaultdict(lambda: {"monto": 0.0, "piezas": 0.0, "monto_marcado": 0.0, "clientes": {}, "divisiones": {}})
+    por_v = defaultdict(lambda: {"monto": 0.0, "piezas": 0.0, "monto_marcado": 0.0, "clientes": {}, "divisiones": {}, "grupos": {}, "marcas": {}})
     excl = defaultdict(lambda: {"lineas": 0, "monto": 0.0})
     sin_cat = set()
     for l in lineas:
@@ -71,10 +71,13 @@ def calcular(lineas: list, catalogo: dict, reglas: list) -> dict:
         c["monto"] += monto
         if ef != "piezas":
             c["piezas"] += pzs
-        d = v["divisiones"].setdefault((cat or {}).get("division", "SIN CATEGORIA"), {"monto": 0.0, "piezas": 0.0})
-        d["monto"] += monto
-        if ef != "piezas":
-            d["piezas"] += pzs
+        div = (cat or {}).get("division") or "SIN CATEGORIA"
+        for dic, clave in ((v["divisiones"], div), (v["grupos"], (div, (cat or {}).get("grupo") or "SIN GRUPO")),
+                           (v["marcas"], (cat or {}).get("marca") or "SIN MARCA")):
+            d = dic.setdefault(clave, {"monto": 0.0, "piezas": 0.0})
+            d["monto"] += monto
+            if ef != "piezas":
+                d["piezas"] += pzs
     return {"vendedores": dict(por_v), "excluido": {k: v for k, v in excl.items()}, "codigos_sin_categoria": sorted(sin_cat)[:50]}
 
 

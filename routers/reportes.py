@@ -77,3 +77,38 @@ async def clientes_zona(periodo_a: str, periodo_b: str, vendedor: str = None, no
                "nuevos": sum(1 for f in lista if f["estado"] == "Nuevo"), "sin_compra": sum(1 for f in lista if f["estado"] == "Sin compra")}
     return {"periodo_a": periodo_a, "periodo_b": periodo_b, "resumen": resumen, "filas": lista,
             "excluido_b": cat_res["b"]["excluido"]}
+
+
+def _estado(a, b):
+    return "Nuevo" if a == 0 and b > 0 else "Sin compra" if b == 0 and a > 0 else "Compra en ambos" if a and b else "Sin movimiento"
+
+
+@router.get("/categorias")
+async def categorias(periodo_a: str, periodo_b: str, vendedor: str = None, notas_credito: bool = True,
+                     db: AsyncSession = Depends(get_db), u: Usuario = Depends(usuario_actual)):
+    """Ventas por division, grupo y marca en dos periodos. El flete (efecto 'piezas') suma monto pero no piezas."""
+    acum = {"divisiones": {}, "grupos": {}, "marcas": {}}
+    excl = {}
+    for clave, per in (("a", periodo_a), ("b", periodo_b)):
+        _, cat, reglas, lineas = await _contexto(db, per, vendedor, u, notas_credito)
+        res = ventas.calcular(lineas, cat, reglas)
+        if clave == "b":
+            excl = res["excluido"]
+        for v in res["vendedores"].values():
+            for tipo in acum:
+                for k, d in v[tipo].items():
+                    f = acum[tipo].setdefault(k, {"piezas_a": 0.0, "piezas_b": 0.0, "monto_a": 0.0, "monto_b": 0.0})
+                    f["piezas_" + clave] += d["piezas"]; f["monto_" + clave] += d["monto"]
+    total_b = sum(f["monto_b"] for f in acum["divisiones"].values())
+
+    def fila(k, f):
+        a, b = f["monto_a"], f["monto_b"]
+        return {"nombre": k if isinstance(k, str) else k[1], "division": k[0] if not isinstance(k, str) else None,
+                "piezas_a": round(f["piezas_a"], 2), "piezas_b": round(f["piezas_b"], 2),
+                "monto_a": round(a, 2), "monto_b": round(b, 2), "dif_monto": round(b - a, 2),
+                "var_monto": round(b / a - 1, 4) if a else None, "estado": _estado(a, b),
+                "pct_b": round(b / total_b, 4) if total_b else None}
+    out = {t: sorted((fila(k, f) for k, f in acum[t].items()), key=lambda r: (-r["monto_b"], -r["monto_a"])) for t in acum}
+    tot = {"piezas_a": round(sum(f["piezas_a"] for f in acum["divisiones"].values()), 2), "piezas_b": round(sum(f["piezas_b"] for f in acum["divisiones"].values()), 2),
+           "monto_a": round(sum(f["monto_a"] for f in acum["divisiones"].values()), 2), "monto_b": round(total_b, 2)}
+    return {"periodo_a": periodo_a, "periodo_b": periodo_b, "vendedor": vendedor, "total": tot, **out, "excluido_b": excl}

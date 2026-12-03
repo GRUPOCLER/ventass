@@ -23,3 +23,6 @@
 - Tipo: factura de cliente (out_invoice) y nota de credito de cliente (out_refund, se resta). Por defecto restar notas = si.
 - Fecha de factura dentro del mes elegido.
 - Se excluye el producto con codigo "anticipo" (variable CODIGOS_ANTICIPO).
+
+## Reporte categorias
+GET /api/reportes/categorias: division, grupo y marca en dos periodos; total igual a Cumplimiento.

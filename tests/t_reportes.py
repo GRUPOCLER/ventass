@@ -86,6 +86,12 @@ async def main():
             ok(fz["CLIENTE UNO"]["zona"] == "BAJIO" and fz["CLIENTE UNO"]["estado"] == "Nuevo", "cliente nuevo en zona BAJIO")
             ok(fz["CLIENTE DOS"]["zona"] == "SIN ETIQUETA" and fz["CLIENTE DOS"]["estado"] == "Sin compra", "sin compra y sin etiqueta")
             ok("AGROINDUSTRIAS RAIKER SA" not in fz and z["resumen"]["nuevos"] == 1 and z["resumen"]["sin_compra"] == 1, "Raiker fuera y resumen correcto")
+            cg = (await c.get("/api/reportes/categorias?periodo_a=2025-11&periodo_b=2026-11&vendedor=Edgar%20Murillo&notas_credito=false", headers=A)).json()
+            cu = (await c.get("/api/reportes/cumplimiento?periodo=2026-11&vendedor=Edgar%20Murillo&notas_credito=false", headers=A)).json()
+            ve = cu["filas"][0]["venta"]
+            ok(abs(cg["total"]["monto_b"] - ve) < 0.01, f"categorias: total {cg['total']['monto_b']} = cumplimiento {ve}")
+            ok(abs(sum(r["monto_b"] for r in cg["grupos"]) - ve) < 0.01 and abs(sum(r["monto_b"] for r in cg["marcas"]) - ve) < 0.01, "grupos y marcas suman lo mismo")
+            ok(all(r["estado"] in ("Nuevo", "Sin compra", "Compra en ambos", "Sin movimiento") for r in cg["divisiones"]) and len(cg["divisiones"]) > 0, "divisiones con estado")
             ok(set(metodos) <= {"search_read", "read"}, f"Odoo: solo lectura ({set(metodos)})")
     print("FALLAS:", fallas or "ninguna")
 asyncio.run(main())
