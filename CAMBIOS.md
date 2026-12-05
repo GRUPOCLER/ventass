@@ -38,3 +38,10 @@ Se lee account.move.team_id si existe (fields_get); si no, todo cae en SIN EQUIP
 
 ## Reporte narrativo
 GET /api/analitica/reporte?periodos=AAAA-MM,...&comparar=anterior,anio&audiencia=dg|dc|vend. Hasta 12 meses; periodo anterior = mismos meses desplazados la cantidad de meses del rango; anio anterior = 12 meses atras. Un vendedor siempre recibe su propio reporte.
+
+## Importacion de ventas de otro ERP
+- POST /api/importar/ventas (Excel/CSV nivel linea): reemplaza lo ya cargado de la misma sociedad y mes. Guarda costo, fabricante, grupo, tipo de cliente, estado y ciudad.
+- Equivalencias de vendedor (GET/PUT /api/importar/vendedores): nombre del otro ERP -> vendedor y equipo. Sin equivalencia: SIN ASIGNAR.
+- Intercompania: se guarda marcada y queda fuera de los reportes salvo ?interco=1 (middleware que fija el contexto).
+- lineas_facturas = Odoo (cache) + importadas (siempre frescas). Marca y grupo del archivo se usan si el catalogo no los tiene. Notas de credito = lineas negativas.
+- Pruebas: tests/t_importar.py.

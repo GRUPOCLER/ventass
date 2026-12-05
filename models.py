@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, Numeric, Text, UniqueConstraint, func
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, Date, Numeric, Text, UniqueConstraint, func
 from database import Base
 
 
@@ -61,3 +61,50 @@ class Bitacora(Base):
     accion = Column(String(40))
     detalle = Column(Text)
     fecha = Column(DateTime, server_default=func.now())
+
+
+class VentaExterna(Base):
+    """Lineas de factura que vienen de otro ERP (Excel). Se suman a lo de Odoo en los reportes."""
+    __tablename__ = "ventas_externas"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    sociedad = Column(String(40), nullable=False, index=True)
+    periodo = Column(String(7), nullable=False, index=True)       # AAAA-MM de la fecha de factura
+    fecha = Column(Date)
+    factura = Column(String(40), index=True)
+    cliente_cod = Column(String(40))
+    cliente = Column(String(200))
+    codigo = Column(String(80))
+    descripcion = Column(String(300))
+    cantidad = Column(Numeric(14, 3), nullable=False, default=0)
+    total = Column(Numeric(14, 2), nullable=False, default=0)       # subtotal sin IVA (negativo en notas de credito)
+    costo = Column(Numeric(14, 2))
+    vendedor_origen = Column(String(150), index=True)
+    fabricante = Column(String(80))
+    grupo = Column(String(80))
+    tipo_cliente = Column(String(40))
+    estado = Column(String(20))
+    ciudad = Column(String(80))
+    interco = Column(Boolean, default=False, index=True)
+    lote_id = Column(Integer, index=True)
+
+
+class LoteImportacion(Base):
+    __tablename__ = "lotes_importacion"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    archivo = Column(String(200))
+    detalle = Column(Text)           # JSON: sociedad/periodo -> lineas y monto
+    lineas = Column(Integer)
+    monto = Column(Numeric(16, 2))
+    usuario = Column(String(60))
+    creado_en = Column(DateTime, server_default=func.now())
+
+
+class EquivalenciaVendedor(Base):
+    """Nombre del vendedor tal como viene en el otro ERP -> vendedor y equipo con los que se reporta."""
+    __tablename__ = "equivalencias_vendedor"
+    origen_n = Column(String(150), primary_key=True)    # en mayusculas, sin espacios dobles
+    origen = Column(String(150), nullable=False)
+    vendedor = Column(String(150), nullable=False)
+    equipo = Column(String(120))
+    actualizado_por = Column(String(60))
+    actualizado_en = Column(DateTime, server_default=func.now())

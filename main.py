@@ -7,7 +7,8 @@ from sqlalchemy import select
 from database import Base, engine, AsyncSessionLocal
 from models import Usuario
 from auth import hashear
-from routers import analitica, reporte, odoo, auth as r_auth, catalogo, metas, reglas, reportes
+from routers import analitica, reporte, odoo, auth as r_auth, catalogo, metas, reglas, reportes, importar
+from services import ventas as _ventas
 
 @asynccontextmanager
 async def lifespan(app):
@@ -52,6 +53,17 @@ else:
     app.add_middleware(CORSMiddleware, allow_origin_regex=".*", allow_methods=["*"], allow_headers=["*"])
     print("[cors] modo abierto (CORS_ESTRICTO no activo)", flush=True)
 
+@app.middleware("http")
+async def _interco(request, call_next):
+    """?interco=1 hace que los reportes cuenten tambien las ventas intercompania importadas."""
+    tok = _ventas.INTERCO.set(request.query_params.get("interco", "").lower() in ("1", "true", "si"))
+    try:
+        return await call_next(request)
+    finally:
+        _ventas.INTERCO.reset(tok)
+
+
+app.include_router(importar.router, prefix="/api/importar", tags=["importar"])
 app.include_router(odoo.router, prefix="/api/odoo", tags=["odoo"])
 app.include_router(r_auth.router, prefix="/api/auth", tags=["auth"])
 app.include_router(catalogo.router, prefix="/api/catalogo", tags=["catalogo"])

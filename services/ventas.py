@@ -7,11 +7,15 @@ Reglas de negocio:
 Nombres de campos de Odoo v19 a confirmar contra la base real: account.move(move_type, state, invoice_date, invoice_user_id, partner_id),
 account.move.line(move_id, product_id, quantity, price_subtotal, display_type), product.product(default_code), res.partner(category_id)."""
 import calendar
+import contextvars
 import os
 from collections import defaultdict
 from services import odoo
 
 SIN_ZONA = "SIN ETIQUETA"
+SIN_ASIGNAR = "SIN ASIGNAR"
+# Si la peticion pide contar las ventas intercompania (?interco=1). Lo fija un middleware por peticion.
+INTERCO = contextvars.ContextVar("interco", default=False)
 
 
 def rango(periodo: str):
@@ -29,7 +33,7 @@ def _aplica(regla: dict, vendedor: str) -> bool:
 
 def clasificar(linea: dict, catalogo: dict, reglas: list):
     """Devuelve (None | 'todo' | 'piezas', motivo). Gana 'todo' sobre 'piezas'."""
-    cat = catalogo.get(_n(linea["codigo"]), {})
+    cat = {**(linea.get("cat_origen") or {}), **{k: v for k, v in catalogo.get(_n(linea["codigo"]), {}).items() if v}}
     res, motivo = None, ""
     for r in reglas:
         if not _aplica(r, linea["vendedor"]):
@@ -62,6 +66,8 @@ def calcular(lineas: list, catalogo: dict, reglas: list) -> dict:
         cat = catalogo.get(_n(l["codigo"]))
         if not cat:
             sin_cat.add(l["codigo"])
+        if l.get("cat_origen"):   # datos del otro ERP (fabricante/grupo) cuando el catalogo no los tiene
+            cat = {**l["cat_origen"], **{k: v for k, v in (cat or {}).items() if v}}
         e = por_e[l.get("equipo") or SIN_EQUIPO]
         ev = e["vendedores"].setdefault(l["vendedor"], {"monto": 0.0, "piezas": 0.0})
         e["monto"] += monto; ev["monto"] += monto
@@ -134,7 +140,40 @@ def limpiar_cache() -> int:
 
 
 async def lineas_facturas(periodo: str, vendedor: str = None, incluir_notas_credito: bool = True) -> list:
-    """Lineas de facturas con cache en memoria (clave periodo+vendedor+notas). Evita repetir lecturas a Odoo entre pestanas y usuarios."""
+    """Odoo (con cache) + ventas importadas de otro ERP (siempre frescas, estan en nuestra base)."""
+    odoo_l = await _lineas_odoo_cache(periodo, vendedor, incluir_notas_credito)
+    ext = await lineas_externas(periodo, vendedor, incluir_notas_credito, INTERCO.get())
+    return odoo_l + ext if ext else odoo_l
+
+
+async def lineas_externas(periodo: str, vendedor: str = None, notas: bool = True, interco: bool = False) -> list:
+    from sqlalchemy import select
+    from database import AsyncSessionLocal
+    from models import VentaExterna, EquivalenciaVendedor
+    async with AsyncSessionLocal() as db:
+        filas = (await db.execute(select(VentaExterna).where(VentaExterna.periodo == periodo))).scalars().all()
+        if not filas:
+            return []
+        eq = {e.origen_n: e for e in (await db.execute(select(EquivalenciaVendedor))).scalars()}
+    out = []
+    for f in filas:
+        if f.interco and not interco:
+            continue
+        if not notas and float(f.total) < 0:
+            continue
+        e = eq.get(_n(f.vendedor_origen))
+        vend = e.vendedor if e else SIN_ASIGNAR
+        if vendedor and vend != vendedor:
+            continue
+        out.append({"vendedor": vend, "equipo": (e.equipo if e and e.equipo else SIN_EQUIPO), "cliente_id": f"ext:{f.sociedad}:{f.cliente_cod or f.cliente}",
+                    "cliente": f.cliente or "", "codigo": f.codigo or "", "cantidad": float(f.cantidad), "subtotal": float(f.total), "costo": float(f.costo) if f.costo is not None else None,
+                    "nota_credito": False, "etiquetas": [], "interco": bool(f.interco), "fuente": f.sociedad,
+                    "cat_origen": {"marca": f.fabricante if f.fabricante and "ning" not in f.fabricante.lower() else None, "grupo": f.grupo or None}})
+    return out
+
+
+async def _lineas_odoo_cache(periodo: str, vendedor: str = None, incluir_notas_credito: bool = True) -> list:
+    """Lineas de facturas de Odoo con cache en memoria (clave periodo+vendedor+notas). Evita repetir lecturas a Odoo entre pestanas y usuarios."""
     import asyncio, time
     clave = (periodo, vendedor or "", bool(incluir_notas_credito), os.getenv("ODOO_COMPANY_ID", ""))
     hit = _CACHE.get(clave)
