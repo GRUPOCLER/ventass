@@ -21,6 +21,8 @@ def handler(req):
         return httpx.Response(200, json={"result": [{"id": 1, "invoice_user_id": [9, "Edgar Murillo"], "partner_id": [100, "CLIENTE ODOO"], "move_type": "out_invoice"}] if per == "2026-11" else []})
     if model == "account.move.line": return httpx.Response(200, json={"result": [{"move_id": [1, "x"], "product_id": [1, "p"], "quantity": 1, "price_subtotal": 1000}]})
     if model == "product.product": return httpx.Response(200, json={"result": [{"id": i, "default_code": "A1"} for i in args[0]]})
+    if model == "res.partner" and method == "search_read":
+        return httpx.Response(200, json={"result": [{"id": 1, "name": "Cliente Ext 1 S.A. de C.V.", "user_id": [9, "Edgar Murillo"]}, {"id": 2, "name": "AGROINDUSTRIA RAIKER", "user_id": [10, "Luis Prado"]}, {"id": 3, "name": "Otro cliente", "user_id": [11, "Nadie"]}]})
     if model == "res.partner": return httpx.Response(200, json={"result": [{"id": i, "category_id": []} for i in args[0]]})
     return httpx.Response(200, json={"result": []})
 odoo._TRANSPORT = httpx.MockTransport(handler)
@@ -71,6 +73,28 @@ async def main():
             ok(any(m["nombre"] in ("HYUNDAI", "TDK") for m in ca["marcas"]), "marca del otro ERP se usa cuando el catalogo no la tiene")
             sn = (await c.get("/api/reportes/cumplimiento?periodo=2026-11&notas_credito=false", headers=A)).json()
             ok({f["vendedor"]: f["venta"] for f in sn["filas"]}["Edgar Murillo"] == 1500, "sin restar notas de credito: no resta la linea negativa")
+            # ---- cartera de clientes
+            cl = (await c.get("/api/importar/clientes", headers=A)).json()
+            ok(cl["total"] == 3 and cl["sin_asignar"] == 3, f"cartera: 3 clientes sin asignar ({cl['total']}, {cl['sin_asignar']})")
+            pl = await c.get("/api/importar/ventas/plantilla", headers=A)
+            wbp = openpyxl.load_workbook(io.BytesIO(pl.content)); ok(pl.status_code == 200 and [x.value for x in wbp["Ventas"][1]][:3] == ["SOCIEDAD", "COD_FACT", "COD_CLIENTE"], "plantilla de ventas descargable")
+            ok((await c.post("/api/importar/ventas", headers=A, files={"archivo": ("p.xlsx", pl.content)})).status_code == 400, "la plantilla vacia no se puede cargar (no mete datos de ejemplo)")
+            pc = await c.get("/api/importar/clientes/plantilla", headers=A); wbc = openpyxl.load_workbook(io.BytesIO(pc.content))
+            ok(pc.status_code == 200 and wbc["Clientes"].max_row == 4, f"plantilla de clientes con 3 clientes (filas con encabezado: {wbc['Clientes'].max_row})")
+            sg = (await c.post("/api/importar/clientes/sugerir", headers=A)).json()
+            tipos = {x["cliente"]: (x["tipo"], x["vendedor"]) for x in sg["sugerencias"]}
+            ok(tipos.get("CLIENTE EXT 1") == ("exacta", "Edgar Murillo") and tipos.get("AGROINDUSTRIAS RAIKER", ("", ""))[0] == "parecida" and "CLIENTE EXT 3" not in tipos and sg["sin_coincidencia"] == 1, f"sugerencias desde Odoo: {tipos}, sin coincidencia {sg['sin_coincidencia']}")
+            ap = await c.put("/api/importar/clientes/lote", headers=A, json={"items": [{"cliente": "CLIENTE EXT 3", "vendedor": "Ana Lopez", "equipo": "", "origen": "odoo"}]})
+            cu = (await c.get("/api/reportes/cumplimiento?periodo=2026-11", headers=A)).json(); v = {f["vendedor"]: f["venta"] for f in cu["filas"]}
+            ok(ap.json()["guardados"] == 1 and v == {"Edgar Murillo": 1400, "Ana Lopez": 1500}, f"la cartera manda sobre el vendedor del archivo: {v}")
+            fx = xlsx([["CLIENTE", "VENDEDOR", "EQUIPO"], ["cliente ext 1", "Luis Prado", "Equipo Sur"], ["No existe SA", "Alguien", ""], ["CLIENTE EXT 3", "", ""]])
+            rc = (await c.post("/api/importar/clientes/cargar", headers=A, files={"archivo": ("c.xlsx", fx)})).json()
+            cu = (await c.get("/api/reportes/cumplimiento?periodo=2026-11", headers=A)).json(); v = {f["vendedor"]: f["venta"] for f in cu["filas"]}
+            ok(rc["guardados"] == 2 and rc["no_estan_en_ventas"] == ["No existe SA"] and v.get("Luis Prado") == 400 and "Equipo Sur" in {x["equipo"] for x in cu["equipos"]}, f"cartera por archivo (mayusculas/minusculas no importan; fila sin vendedor no cambia nada): {v}")
+            ok(v.get("Ana Lopez") == 1500, "fila con VENDEDOR vacio no borra la asignacion existente")
+            await c.put("/api/importar/clientes", headers=A, json={"cliente": "Cliente Ext 1", "vendedor": ""})
+            cu = (await c.get("/api/reportes/cumplimiento?periodo=2026-11", headers=A)).json(); v = {f["vendedor"]: f["venta"] for f in cu["filas"]}
+            ok(v.get("Edgar Murillo") == 1400, f"quitar la asignacion regresa al vendedor del archivo: {v}")
             vend = await c.post("/api/auth/usuarios", headers=A, json={"usuario": "ed", "rol": "vendedor", "vendedor_odoo": "Edgar Murillo", "password": "ed2026!!!"})
             V = {"Authorization": "Bearer " + (await c.post("/api/auth/login", json={"usuario": "ed", "password": "ed2026!!!"})).json()["token"]}
             rv = await c.post("/api/importar/ventas", headers=V, files={"archivo": ("v.xlsx", xlsx(ROWS))})

@@ -45,3 +45,8 @@ GET /api/analitica/reporte?periodos=AAAA-MM,...&comparar=anterior,anio&audiencia
 - Intercompania: se guarda marcada y queda fuera de los reportes salvo ?interco=1 (middleware que fija el contexto).
 - lineas_facturas = Odoo (cache) + importadas (siempre frescas). Marca y grupo del archivo se usan si el catalogo no los tiene. Notas de credito = lineas negativas.
 - Pruebas: tests/t_importar.py.
+
+## Asignacion de ventas importadas por cliente
+- Tabla asignacion_cliente (nombre normalizado sin acentos ni "S.A. DE C.V."): la cartera manda sobre el vendedor que trae el archivo; sin asignacion se usa la equivalencia de vendedor; sin ninguna = SIN ASIGNAR.
+- GET /api/importar/clientes (con venta, vendedor del archivo y asignacion), PUT /clientes y /clientes/lote, POST /clientes/sugerir (coincidencias contra res.partner.user_id de Odoo: exacta o parecida; no guarda), plantillas GET /ventas/plantilla y /clientes/plantilla, POST /clientes/cargar.
+- Coincidencia parecida exige los mismos numeros en el nombre (CLIENTE 1 no es CLIENTE 3). La plantilla de ventas no trae filas de ejemplo.

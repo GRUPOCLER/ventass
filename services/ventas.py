@@ -8,6 +8,7 @@ Nombres de campos de Odoo v19 a confirmar contra la base real: account.move(move
 account.move.line(move_id, product_id, quantity, price_subtotal, display_type), product.product(default_code), res.partner(category_id)."""
 import calendar
 import contextvars
+import functools
 import os
 from collections import defaultdict
 from services import odoo
@@ -146,26 +147,54 @@ async def lineas_facturas(periodo: str, vendedor: str = None, incluir_notas_cred
     return odoo_l + ext if ext else odoo_l
 
 
+_RE_SOC = None
+
+
+@functools.lru_cache(maxsize=50000)
+def norm_nombre(t) -> str:
+    """Nombre de cliente comparable: sin acentos ni signos, mayusculas, sin 'S.A. DE C.V.' y similares."""
+    import re, unicodedata
+    global _RE_SOC
+    if _RE_SOC is None:
+        _RE_SOC = re.compile(r"\b(S ?A ?P ?I? DE C ?V|S DE R ?L( DE C ?V)?|S ?A DE C ?V|SA DE CV|S ?C|A ?C|SAS|SAPI DE CV)\b$")
+    x = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().upper()
+    x = re.sub(r"[^A-Z0-9 ]+", " ", x.replace(".", ""))
+    x = re.sub(r"\s+", " ", x).strip()
+    for _ in range(2):
+        x = _RE_SOC.sub("", x).strip()
+    return x
+
+
 async def lineas_externas(periodo: str, vendedor: str = None, notas: bool = True, interco: bool = False) -> list:
     from sqlalchemy import select
     from database import AsyncSessionLocal
-    from models import VentaExterna, EquivalenciaVendedor
+    from models import VentaExterna, EquivalenciaVendedor, AsignacionCliente
     async with AsyncSessionLocal() as db:
         filas = (await db.execute(select(VentaExterna).where(VentaExterna.periodo == periodo))).scalars().all()
         if not filas:
             return []
-        eq = {e.origen_n: e for e in (await db.execute(select(EquivalenciaVendedor))).scalars()}
+        eqs = (await db.execute(select(EquivalenciaVendedor))).scalars().all()
+        asig = {a.cliente_n: a for a in (await db.execute(select(AsignacionCliente))).scalars()}
+    eq = {e.origen_n: e for e in eqs}
+    equipo_de = {}
+    for e in eqs:
+        if e.equipo:
+            equipo_de.setdefault(e.vendedor, e.equipo)
     out = []
     for f in filas:
         if f.interco and not interco:
             continue
         if not notas and float(f.total) < 0:
             continue
+        a = asig.get(norm_nombre(f.cliente))      # la cartera de clientes manda sobre el vendedor que trae el archivo
         e = eq.get(_n(f.vendedor_origen))
-        vend = e.vendedor if e else SIN_ASIGNAR
+        if a:
+            vend, equipo = a.vendedor, a.equipo or equipo_de.get(a.vendedor) or SIN_EQUIPO
+        else:
+            vend, equipo = (e.vendedor if e else SIN_ASIGNAR), (e.equipo if e and e.equipo else SIN_EQUIPO)
         if vendedor and vend != vendedor:
             continue
-        out.append({"vendedor": vend, "equipo": (e.equipo if e and e.equipo else SIN_EQUIPO), "cliente_id": f"ext:{f.sociedad}:{f.cliente_cod or f.cliente}",
+        out.append({"vendedor": vend, "equipo": equipo, "cliente_id": f"ext:{f.sociedad}:{f.cliente_cod or f.cliente}",
                     "cliente": f.cliente or "", "codigo": f.codigo or "", "cantidad": float(f.cantidad), "subtotal": float(f.total), "costo": float(f.costo) if f.costo is not None else None,
                     "nota_credito": False, "etiquetas": [], "interco": bool(f.interco), "fuente": f.sociedad,
                     "cat_origen": {"marca": f.fabricante if f.fabricante and "ning" not in f.fabricante.lower() else None, "grupo": f.grupo or None}})

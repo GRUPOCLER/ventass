@@ -108,3 +108,15 @@ class EquivalenciaVendedor(Base):
     equipo = Column(String(120))
     actualizado_por = Column(String(60))
     actualizado_en = Column(DateTime, server_default=func.now())
+
+
+class AsignacionCliente(Base):
+    """Cartera: a que vendedor (y equipo) se le reportan las ventas importadas de un cliente. Manda sobre el vendedor que trae el archivo."""
+    __tablename__ = "asignacion_cliente"
+    cliente_n = Column(String(200), primary_key=True)    # nombre normalizado (sin acentos, mayusculas, sin SA DE CV)
+    cliente = Column(String(200), nullable=False)
+    vendedor = Column(String(150), nullable=False)
+    equipo = Column(String(120))
+    origen = Column(String(12), default="manual")       # manual | odoo | archivo
+    actualizado_por = Column(String(60))
+    actualizado_en = Column(DateTime, server_default=func.now())
